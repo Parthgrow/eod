@@ -45,7 +45,6 @@ export default async function Home() {
           initialContent={entry?.content ?? ""}
           yesterday={yesterday}
           initialYesterdayContent={yesterdayEntry?.content ?? ""}
-          yesterdayAlreadyFilled={yesterdayEntry !== null}
         />
         <Link
           href="/entries"

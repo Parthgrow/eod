@@ -14,23 +14,20 @@ export default function EodForm({
   initialContent,
   yesterday,
   initialYesterdayContent,
-  yesterdayAlreadyFilled,
 }: {
   today: string;
   initialContent: string;
   yesterday: string;
   initialYesterdayContent: string;
-  yesterdayAlreadyFilled: boolean;
 }) {
   // Today: editable, saving upserts the entry.
   const [value, setValue] = useState(initialContent);
   const [status, setStatus] = useState<Status>("idle");
 
-  // Yesterday: a write-once back-fill, hidden behind a button.
+  // Yesterday: also editable (upsert), hidden behind a button.
   const [showYesterday, setShowYesterday] = useState(false);
   const [yValue, setYValue] = useState(initialYesterdayContent);
   const [yStatus, setYStatus] = useState<Status>("idle");
-  const [yFilled, setYFilled] = useState(yesterdayAlreadyFilled);
 
   async function saveEntry(content: string, date: string) {
     return fetch("/api/eod", {
@@ -55,16 +52,7 @@ export default function EodForm({
 
     setYStatus("saving");
     const res = await saveEntry(yValue, yesterday);
-    if (res.ok) {
-      setYStatus("saved");
-      setYFilled(true); // write-once: lock it once recorded
-    } else if (res.status === 409) {
-      // Already recorded elsewhere since the page loaded — reflect that.
-      setYStatus("idle");
-      setYFilled(true);
-    } else {
-      setYStatus("error");
-    }
+    setYStatus(res.ok ? "saved" : "error");
   }
 
   return (
@@ -99,7 +87,7 @@ export default function EodForm({
             onClick={() => setShowYesterday(true)}
             className="text-sm font-medium text-zinc-500 hover:text-black dark:hover:text-white"
           >
-            {yFilled ? "View yesterday's EOD" : "+ Add yesterday's EOD"}
+            {initialYesterdayContent ? "Edit yesterday's EOD" : "+ Add yesterday's EOD"}
           </button>
         ) : (
           <div className="w-full flex flex-col gap-3">
@@ -114,35 +102,27 @@ export default function EodForm({
               </button>
             </div>
 
-            {yFilled ? (
-              <div className="flex flex-col gap-1">
-                <p className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-3 text-sm text-black dark:text-zinc-50 whitespace-pre-wrap">
-                  {yValue}
-                </p>
-                <span className="text-xs text-zinc-400">Already recorded — past EODs can&apos;t be changed.</span>
+            <form onSubmit={handleYesterdaySubmit} className="w-full flex flex-col gap-4">
+              <input
+                type="text"
+                value={yValue}
+                onChange={(e) => {
+                  setYValue(e.target.value);
+                  setYStatus("idle");
+                }}
+                placeholder="Write yesterday's EOD here"
+                className={inputClass}
+              />
+              <div className="flex items-center gap-3">
+                <button type="submit" disabled={yStatus === "saving" || !yValue.trim()} className={buttonClass}>
+                  {yStatus === "saving" ? "Saving..." : "Save"}
+                </button>
+                {yStatus === "saved" && <span className="text-sm text-zinc-500">Saved</span>}
+                {yStatus === "error" && (
+                  <span className="text-sm text-red-600 dark:text-red-400">Couldn&apos;t save, try again.</span>
+                )}
               </div>
-            ) : (
-              <form onSubmit={handleYesterdaySubmit} className="w-full flex flex-col gap-4">
-                <input
-                  type="text"
-                  value={yValue}
-                  onChange={(e) => {
-                    setYValue(e.target.value);
-                    setYStatus("idle");
-                  }}
-                  placeholder="Write yesterday's EOD here"
-                  className={inputClass}
-                />
-                <div className="flex items-center gap-3">
-                  <button type="submit" disabled={yStatus === "saving" || !yValue.trim()} className={buttonClass}>
-                    {yStatus === "saving" ? "Saving..." : "Save"}
-                  </button>
-                  {yStatus === "error" && (
-                    <span className="text-sm text-red-600 dark:text-red-400">Couldn&apos;t save, try again.</span>
-                  )}
-                </div>
-              </form>
-            )}
+            </form>
           </div>
         )}
       </div>

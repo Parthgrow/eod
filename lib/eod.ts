@@ -42,7 +42,7 @@ export type SaveEntryResult = { entry: EodEntry } | { error: string; status: num
 
 // The one place EOD save rules live (used by the web route and the MCP tool):
 // - `date` is optional and defaults to today (UTC); future days are rejected.
-// - Today's entry is editable (upsert). Past days are write-once.
+// - Today's and yesterday's entries are editable (upsert). Older days are write-once.
 // - `append: true` adds the content under the existing entry instead of replacing it.
 export async function saveEntry(
   author: EodAuthor,
@@ -66,7 +66,7 @@ export async function saveEntry(
   const date = typeof input.date === "string" ? input.date : today;
   const existing = await getEntry(author.userId, date);
 
-  if (date !== today && existing) {
+  if (date !== today && date !== yesterdayDateKey(now) && existing) {
     return { error: "An EOD already exists for that day.", status: 409 };
   }
 

@@ -24,40 +24,64 @@ export async function GET(request: Request) {
   return Response.json({ entry });
 }
 
-// Agent-only: writes (creates or overwrites) a weekly summary on behalf of a
-// user. There is no browser-facing equivalent — EOW content only ever comes
-// from here.
+// Writes (creates or overwrites) a weekly summary. Two callers, same shape:
+// - the agent (x-api-key header): orgId/userId come from the body, since the
+//   agent writes on behalf of whichever member it's summarizing.
+// - a logged-in user (session cookie): orgId/userId come from the session,
+//   same trust model as /api/eod, so someone can only write their own EOW.
+// v1-manual entry is a stand-in until the agent is wired up; the API shape
+// doesn't change when that happens, only which auth path gets used.
 export async function POST(request: Request) {
-  const auth = await requireAgentAuth(request);
-  if (auth instanceof Response) return auth;
-
-  const { orgId, userId, weekKey: weekInput, content } = (await request.json()) as {
+  const body = (await request.json()) as {
     orgId?: string;
     userId?: string;
     weekKey?: string;
     content?: string;
   };
 
-  const trimmed = (content ?? "").trim();
+  const usingAgentKey = request.headers.get("x-api-key") !== null;
+
+  let orgId: string;
+  let userId: string;
+  let authorEmail: string;
+  let generatedBy: EowEntry["generatedBy"];
+
+  if (usingAgentKey) {
+    const auth = await requireAgentAuth(request);
+    if (auth instanceof Response) return auth;
+
+    if (!body.orgId || !body.userId) {
+      return Response.json({ error: "orgId and userId are required." }, { status: 400 });
+    }
+    const [isMember, user] = await Promise.all([
+      kv.sismember(orgMembersKey(body.orgId), body.userId),
+      kv.hgetall<{ email?: string }>(userKey(body.userId)),
+    ]);
+    if (!isMember || !user?.email) {
+      return Response.json({ error: "Unknown user for this org." }, { status: 400 });
+    }
+    orgId = body.orgId;
+    userId = body.userId;
+    authorEmail = user.email;
+    generatedBy = "agent";
+  } else {
+    const session = await requireSession();
+    if (session instanceof Response) return session;
+    orgId = session.orgId;
+    userId = session.userId;
+    authorEmail = session.email;
+    generatedBy = "manual";
+  }
+
+  const trimmed = (body.content ?? "").trim();
   if (!trimmed) {
     return Response.json({ error: "Content is required." }, { status: 400 });
   }
-  if (!orgId || !userId) {
-    return Response.json({ error: "orgId and userId are required." }, { status: 400 });
-  }
-  if (weekInput !== undefined && !isValidWeekKey(weekInput)) {
+  if (body.weekKey !== undefined && !isValidWeekKey(body.weekKey)) {
     return Response.json({ error: "Invalid week." }, { status: 400 });
   }
 
-  const [isMember, user] = await Promise.all([
-    kv.sismember(orgMembersKey(orgId), userId),
-    kv.hgetall<{ email?: string }>(userKey(userId)),
-  ]);
-  if (!isMember || !user?.email) {
-    return Response.json({ error: "Unknown user for this org." }, { status: 400 });
-  }
-
-  const weekKey = weekInput ?? currentWeekKey();
+  const weekKey = body.weekKey ?? currentWeekKey();
   const { startDate, endDate } = weekRange(weekKey);
   const existing = await kv.get<EowEntry>(eowEntryKey(userId, weekKey));
   const sourceDates = await eodDatesInWeek(userId, weekKey);
@@ -65,14 +89,14 @@ export async function POST(request: Request) {
   const now = Date.now();
   const entry: EowEntry = {
     userId,
-    authorEmail: user.email,
+    authorEmail,
     orgId,
     weekKey,
     startDate,
     endDate,
     content: trimmed,
     sourceDates,
-    generatedBy: "agent",
+    generatedBy,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };

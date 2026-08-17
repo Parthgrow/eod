@@ -127,7 +127,9 @@ per org (case-insensitive).
 
 ## End-of-day (EOD) entries
 
-Entries are authored per-user per-day, and surfaced org-wide.
+Entries are authored per-user per-day, and surfaced org-wide. Today's and
+yesterday's entries are freely editable (upsert); anything older is
+write-once.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
@@ -137,15 +139,21 @@ Entries are authored per-user per-day, and surfaced org-wide.
 
 ## End-of-week (EOW) entries
 
-Agent-generated weekly rollups, one per user per ISO week (`YYYY-Www`, Mon–Sun
-UTC). There is no manual/browser write path — only the agent API
-(`POST /api/eow`, gated by the `AGENT_API_KEY` shared secret, not the session
-cookie) writes these; the UI (`/eow`) is read-only. Free to regenerate
-(upsert) — no write-once lock in v1.
+Weekly rollups, one per user per ISO week (`YYYY-Www`, Mon–Sun UTC). Always an
+upsert — no write-once lock. `POST /api/eow` accepts two callers:
+
+- **Agent** (`x-api-key: AGENT_API_KEY` header) — `orgId`/`userId` from the
+  request body, `generatedBy: "agent"`. The intended long-term path once
+  summarization is automated.
+- **Session** (logged-in user, cookie auth) — `orgId`/`userId` from the
+  session, same trust model as `/api/eod`, `generatedBy: "manual"`. This is
+  the v1 stand-in: the `/eow` page lets a user write their own current- and
+  previous-week summary until the agent is wired up. The org-wide feed on
+  `/eow` (`EowList`) stays read-only regardless of origin.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
-| `eod:user:{userId}:eow:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy, createdAt, updatedAt }` | One person's EOW for one ISO week |
+| `eod:user:{userId}:eow:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy: "agent" \| "manual", createdAt, updatedAt }` | One person's EOW for one ISO week |
 | `eod:user:{userId}:eow_weeks` | zset | member `weekKey`, score `YYYYMMDD` (of `startDate`) | Index of a user's own EOW entries |
 | `org:{orgId}:eow_index` | zset | member `{weekKey}#{userId}`, score `YYYYMMDD` (of `startDate`) | The org-wide feed (all members) |
 

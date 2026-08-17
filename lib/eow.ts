@@ -11,7 +11,7 @@ export type EowEntry = {
   endDate: string; // Sunday, YYYY-MM-DD (UTC)
   content: string;
   sourceDates: string[]; // EOD dates rolled up into this summary
-  generatedBy: "agent";
+  generatedBy: "agent" | "manual";
   createdAt: number;
   updatedAt: number;
 };
@@ -34,6 +34,12 @@ export function weekKeyFor(date: string): string {
 
 export function currentWeekKey(now: Date = new Date()): string {
   return weekKeyFor(now.toISOString().slice(0, 10));
+}
+
+export function previousWeekKey(now: Date = new Date()): string {
+  const d = new Date(now);
+  d.setUTCDate(d.getUTCDate() - 7);
+  return weekKeyFor(d.toISOString().slice(0, 10));
 }
 
 export function isValidWeekKey(weekKey: string): boolean {
