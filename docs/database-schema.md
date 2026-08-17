@@ -135,6 +135,24 @@ Entries are authored per-user per-day, and surfaced org-wide.
 | `eod:user:{userId}:entry_dates` | zset | member `date`, score `YYYYMMDD` | Index of a user's own entries |
 | `org:{orgId}:eod_index` | zset | member `{date}#{userId}`, score `YYYYMMDD` | The org-wide feed (all members) |
 
+## End-of-week (EOW) entries
+
+Agent-generated weekly rollups, one per user per ISO week (`YYYY-Www`, Mon–Sun
+UTC). There is no manual/browser write path — only the agent API
+(`POST /api/eow`, gated by the `AGENT_API_KEY` shared secret, not the session
+cookie) writes these; the UI (`/eow`) is read-only. Free to regenerate
+(upsert) — no write-once lock in v1.
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `eod:user:{userId}:eow:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy, createdAt, updatedAt }` | One person's EOW for one ISO week |
+| `eod:user:{userId}:eow_weeks` | zset | member `weekKey`, score `YYYYMMDD` (of `startDate`) | Index of a user's own EOW entries |
+| `org:{orgId}:eow_index` | zset | member `{weekKey}#{userId}`, score `YYYYMMDD` (of `startDate`) | The org-wide feed (all members) |
+
+`sourceDates` is the set of that user's EOD dates (from `entry_dates`) falling
+within the week — stamped by the agent write for traceability back to the
+underlying EODs.
+
 ---
 
 ## Relationships
@@ -144,6 +162,8 @@ Organization  ─ org:{orgId}
    ├─ members ──────< User           eod:user:{userId}   (.orgId → org)
    ├─ boards ───────< Ticket         org:{orgId}:board:{boardId}:ticket:{id}
    ├─ projects ─────< Project        org:{orgId}:project:{id}   (ticket.projectId →)
-   └─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
-                                     (authored per-user, indexed at the org)
+   ├─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
+   │                                 (authored per-user, indexed at the org)
+   └─ eow_index ────< EOW Entry      eod:user:{userId}:eow:{weekKey}
+                                     (agent-written, rolls up that week's EOD entries)
 ```
