@@ -686,11 +686,11 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Save EOD",
       description:
-        "Writes your EOD for a day (YYYY-MM-DD, default today UTC). Today's entry replaces the existing text, or with append: true adds to the end of it. A past day can only be written if it has no entry yet; future days are rejected.",
+        "Writes your EOD for a day (YYYY-MM-DD, default today UTC). Today's and yesterday's entries replace the existing text, or with append: true add to the end of it. An older day can only be written if it has no entry yet; future days are rejected.",
       inputSchema: {
         content: z.string().min(1).describe("The EOD text (markdown)."),
         date: dateSchema.optional(),
-        append: z.boolean().optional().describe("Add to today's existing entry instead of replacing it. Default false."),
+        append: z.boolean().optional().describe("Add to the existing entry (today or yesterday) instead of replacing it. Default false."),
       },
       annotations: WRITE,
     },
