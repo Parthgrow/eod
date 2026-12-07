@@ -1,32 +1,27 @@
-import { requireSession } from "@/lib/dal";
-import { getBoardBySlug } from "@/lib/boards";
+import { boardContext, readJson, storeError } from "@/lib/board-api";
 import { listTickets, createTicket } from "@/lib/tickets-store";
 import { toClientTicket } from "@/lib/tickets";
 
-export async function GET(request: Request, { params }: { params: Promise<{ slug: string }> }) {
-  const session = await requireSession();
-  if (session instanceof Response) return session;
+type Params = { params: Promise<{ slug: string }> };
 
+export async function GET(_request: Request, { params }: Params) {
   const { slug } = await params;
-  const board = getBoardBySlug(slug);
-  if (!board) return Response.json({ error: "Unknown board." }, { status: 404 });
+  const ctx = await boardContext(slug);
+  if (ctx instanceof Response) return ctx;
 
-  const tickets = await listTickets(session.orgId, board.id);
-  return Response.json({ tickets });
+  const tickets = await listTickets(ctx.session.orgId, ctx.board);
+  return Response.json({ tickets: tickets.map(toClientTicket) });
 }
 
-export async function POST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
-  const session = await requireSession();
-  if (session instanceof Response) return session;
-
+export async function POST(request: Request, { params }: Params) {
   const { slug } = await params;
-  const board = getBoardBySlug(slug);
-  if (!board) return Response.json({ error: "Unknown board." }, { status: 404 });
+  const ctx = await boardContext(slug);
+  if (ctx instanceof Response) return ctx;
 
-  const input = (await request.json()) as Record<string, unknown>;
-  const result = await createTicket(session.orgId, board, input, session.userId);
-  if ("error" in result) {
-    return Response.json({ error: result.error }, { status: 400 });
-  }
+  const input = await readJson(request);
+  if (!input) return Response.json({ error: "Invalid request body." }, { status: 400 });
+
+  const result = await createTicket(ctx.session.orgId, ctx.board, input, ctx.session.userId);
+  if ("error" in result) return storeError(result);
   return Response.json({ ticket: toClientTicket(result) });
 }

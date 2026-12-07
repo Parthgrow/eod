@@ -1,15 +1,28 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { effectiveFields, PRIORITIES, ticketLabel, type Board as BoardDef } from "@/lib/boards";
-import type { Ticket, TicketFieldKey } from "@/lib/tickets";
+import { activeFields, PRIORITIES, tagFields, ticketLabel, type Board as BoardDef } from "@/lib/boards";
+import { fieldList, fieldText, isBlank, type FieldValue, type Ticket } from "@/lib/tickets";
 import TicketPanel from "@/app/board/[slug]/TicketPanel";
-import { TagChip, TagPicker, type TagOption } from "@/app/board/[slug]/Tags";
+import { TagChip, type TagOption } from "@/app/board/[slug]/Tags";
+import {
+  displayValue,
+  FieldInput,
+  localPart,
+  type FieldContext,
+  type Member,
+  type ProjectOption,
+} from "@/app/board/[slug]/fields";
 
-type Member = { userId: string; email: string };
-type ProjectOption = { id: string; name: string };
-// Title / description / priority edits, plus tags on boards that have them.
-export type TicketEdits = { title: string; description: string; priority: string; tags?: string[] };
+// What a card / panel edit sends. Only the keys present change; "" or [] clears
+// an optional value. `fields` is keyed by board field id.
+export type TicketEdits = {
+  title?: string;
+  description?: string;
+  priority?: string;
+  assigneeId?: string;
+  fields?: Record<string, FieldValue>;
+};
 
 const inputCls =
   "rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 text-sm outline-none focus:border-black dark:focus:border-white";
@@ -20,8 +33,6 @@ const textareaCls =
   "w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2.5 text-sm outline-none resize-y focus:border-black dark:focus:border-white";
 const cardInputCls =
   "w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2 py-1 text-sm outline-none focus:border-black dark:focus:border-white";
-
-const localPart = (email: string) => email.split("@")[0];
 
 // A PATCH response is the raw ticket JSON, which doesn't carry the derived id /
 // counts — keep those from the copy we already have.
@@ -47,7 +58,7 @@ export default function Board({
   initial: Ticket[];
   members: Member[];
   projects: ProjectOption[];
-  tags: TagOption[]; // the board's tag catalog; empty on boards without tags
+  tags: Record<string, TagOption[]>; // each tags field's list, by field id
   currentUserId: string;
   initialOpenNumber?: number; // from ?ticket=SUP-42, opens that ticket's panel
 }) {
@@ -76,56 +87,91 @@ export default function Board({
     setItems((prev) => prev.map((t) => (t.id === ticketId ? { ...t, ...counts } : t)));
   }
 
+  const fields = useMemo(() => activeFields(board), [board]);
+  const plainFields = useMemo(() => fields.filter((f) => f.type !== "tags"), [fields]);
+  const tagFieldList = useMemo(() => tagFields(board), [board]);
+
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
-  const [newTags, setNewTags] = useState<string[]>([]);
+  const [newPriority, setNewPriority] = useState("");
+  const [newAssignee, setNewAssignee] = useState("");
+  const [newValues, setNewValues] = useState<Record<string, FieldValue>>({});
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
-  // The tag catalog grows when someone adds a tag from a picker.
-  const [tagCatalog, setTagCatalog] = useState(tags);
-  const tagsMap = useMemo(() => new Map(tagCatalog.map((t) => [t.id, t])), [tagCatalog]);
-  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  // Each tags field's list grows when someone adds a tag from a picker.
+  const [tagCatalogs, setTagCatalogs] = useState(tags);
+  const tagMaps = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(tagCatalogs).map(([fieldId, list]) => [fieldId, new Map(list.map((t) => [t.id, t]))])
+      ) as Record<string, Map<string, TagOption>>,
+    [tagCatalogs]
+  );
+  // Tag filters are multi-select per tags field: a card shows if it has any of the chosen tags.
+  const [tagFilters, setTagFilters] = useState<Record<string, string[]>>({});
 
-  async function createTag(name: string): Promise<TagOption | string> {
+  async function createTag(fieldId: string, name: string): Promise<TagOption | string> {
     const res = await fetch(`/api/board/${board.slug}/tags`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, field: fieldId }),
     });
     const body = (await res.json().catch(() => ({}))) as { tag?: TagOption; error?: string };
     if (!res.ok || !body.tag) return body.error ?? "Couldn't add the tag, try again.";
     const tag = { id: body.tag.id, name: body.tag.name };
-    setTagCatalog((prev) => (prev.some((t) => t.id === tag.id) ? prev : [...prev, tag]));
+    setTagCatalogs((prev) => {
+      const list = prev[fieldId] ?? [];
+      return list.some((t) => t.id === tag.id) ? prev : { ...prev, [fieldId]: [...list, tag] };
+    });
     return tag;
   }
 
   const projectsMap = useMemo(() => new Map(projects.map((p) => [p.id, p.name])), [projects]);
   const membersMap = useMemo(() => new Map(members.map((m) => [m.userId, m.email])), [members]);
 
-  // Filter on the first plain (text/select) field, board-specific ones first and
-  // then the universal ones — reference fields (member/project) aren't filterable.
-  const filterField = effectiveFields(board).find(
-    (f) => f.type === "text" || f.type === "select"
-  );
+  // Earlier values of each text field, offered as suggestions while typing.
+  const suggestionLists = useMemo(() => {
+    const out: Record<string, string[]> = {};
+    for (const f of plainFields) {
+      if (f.type !== "text") continue;
+      const values = items.map((t) => fieldText(t, f)).filter(Boolean);
+      out[f.id] = Array.from(new Set(values)).sort((a, b) => a.localeCompare(b));
+    }
+    return out;
+  }, [items, plainFields]);
+  const suggestions = (fieldId: string) => suggestionLists[fieldId] ?? [];
+
+  const ctx: FieldContext = {
+    members,
+    membersMap,
+    projects,
+    projectsMap,
+    tagCatalogs,
+    onCreateTag: createTag,
+    suggestions,
+  };
+
+  // Quick filter on the board's first text / select field, else on priority.
+  // (Reference fields — member / project — aren't offered here.)
+  const filterField = plainFields.find((f) => f.type === "text" || f.type === "select");
+  const filterKey = (t: Ticket) => (filterField ? displayValue(filterField, t, ctx) : t.priority ?? "");
   const [filterValue, setFilterValue] = useState<string | null>(null);
-
-  const valuesOf = useMemo(() => {
-    return (key: TicketFieldKey) =>
-      Array.from(new Set(items.map((t) => t[key]).filter((v): v is string => !!v))).sort((a, b) =>
-        a.localeCompare(b)
-      );
-  }, [items]);
-
-  const filterOptions = filterField ? valuesOf(filterField.key) : [];
+  const filterOptions = Array.from(new Set(items.map(filterKey).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b)
+  );
   const activeFilter = filterValue && filterOptions.includes(filterValue) ? filterValue : null;
-  // Tag filter is multi-select: a card shows if it has any of the chosen tags.
-  const activeTagFilter = tagFilter.filter((id) => tagsMap.has(id));
+
+  const activeTagFilters = Object.fromEntries(
+    tagFieldList.map((f) => [f.id, (tagFilters[f.id] ?? []).filter((id) => tagMaps[f.id]?.has(id))])
+  ) as Record<string, string[]>;
   const visible = items.filter(
     (t) =>
-      (!activeFilter || !filterField || t[filterField.key] === activeFilter) &&
-      (activeTagFilter.length === 0 || (t.tags ?? []).some((id) => activeTagFilter.includes(id)))
+      (!activeFilter || filterKey(t) === activeFilter) &&
+      tagFieldList.every((f) => {
+        const wanted = activeTagFilters[f.id];
+        return wanted.length === 0 || fieldList(t, f).some((id) => wanted.includes(id));
+      })
   );
 
   function setBusyId(id: string, on: boolean) {
@@ -137,15 +183,15 @@ export default function Board({
     });
   }
 
-  function setField(key: string, value: string) {
-    setFieldValues((v) => ({ ...v, [key]: value }));
+  function setNewValue(fieldId: string, value: FieldValue) {
+    setNewValues((v) => ({ ...v, [fieldId]: value }));
   }
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
-    for (const f of effectiveFields(board)) {
-      if (f.required && !(fieldValues[f.key] ?? "").trim()) {
+    for (const f of fields) {
+      if (f.required && isBlank(newValues[f.id])) {
         setAddError(`${f.label} is required.`);
         return;
       }
@@ -159,8 +205,9 @@ export default function Board({
       body: JSON.stringify({
         title: title.trim(),
         description: description.trim(),
-        ...fieldValues,
-        ...(board.tags ? { tags: newTags } : {}),
+        priority: newPriority,
+        assigneeId: newAssignee,
+        fields: newValues,
       }),
     });
     if (res.ok) {
@@ -168,8 +215,9 @@ export default function Board({
       setItems((prev) => [...prev, ticket]);
       setTitle("");
       setDescription("");
-      setFieldValues({});
-      setNewTags([]);
+      setNewPriority("");
+      setNewAssignee("");
+      setNewValues({});
     } else {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       setAddError(body.error ?? "Couldn't add, try again.");
@@ -197,8 +245,8 @@ export default function Board({
     if (next) void setStatus(ticket, next.id);
   }
 
-  // Title / description edit. Returns an error message, or null on success, so
-  // the card can keep its editor open and show what went wrong.
+  // An edit from a card or the panel. Returns an error message, or null on
+  // success, so the editor can stay open and show what went wrong.
   async function saveEdits(ticket: Ticket, edits: TicketEdits): Promise<string | null> {
     setBusyId(ticket.id, true);
     const res = await fetch(`/api/board/${board.slug}/tickets/${ticket.id}`, {
@@ -236,81 +284,57 @@ export default function Board({
             placeholder="Title"
             className={inputCls}
           />
-          {effectiveFields(board).map((f) => {
-            const value = fieldValues[f.key] ?? "";
-            if (f.type === "member") {
-              return (
-                <select key={f.key} value={value} onChange={(e) => setField(f.key, e.target.value)} className={inputCls}>
-                  <option value="">{f.label}</option>
-                  {members.map((m) => (
-                    <option key={m.userId} value={m.userId}>
-                      {m.email}
-                    </option>
-                  ))}
-                </select>
-              );
-            }
-            if (f.type === "select") {
-              return (
-                <select key={f.key} value={value} onChange={(e) => setField(f.key, e.target.value)} className={inputCls}>
-                  <option value="">{f.label}</option>
-                  {f.options?.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              );
-            }
-            if (f.type === "project") {
-              return (
-                <span key={f.key}>
-                  <input
-                    list="dl-projects"
-                    value={value}
-                    onChange={(e) => setField(f.key, e.target.value)}
-                    placeholder={f.label}
-                    className={inputCls}
-                  />
-                  <datalist id="dl-projects">
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.name} />
-                    ))}
-                  </datalist>
-                </span>
-              );
-            }
-            return (
-              <span key={f.key}>
-                <input
-                  list={`dl-${f.key}`}
-                  value={value}
-                  onChange={(e) => setField(f.key, e.target.value)}
-                  placeholder={f.label}
-                  className={inputCls}
-                />
-                <datalist id={`dl-${f.key}`}>
-                  {valuesOf(f.key).map((o) => (
-                    <option key={o} value={o} />
-                  ))}
-                </datalist>
-              </span>
-            );
-          })}
+          {plainFields.map((f) => (
+            <FieldInput
+              key={f.id}
+              field={f}
+              value={newValues[f.id] ?? ""}
+              onChange={(v) => setNewValue(f.id, v)}
+              ctx={ctx}
+              className={inputCls}
+            />
+          ))}
+          <select
+            value={newPriority}
+            onChange={(e) => setNewPriority(e.target.value)}
+            aria-label="Priority"
+            className={inputCls}
+          >
+            <option value="">Priority</option>
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <select
+            value={newAssignee}
+            onChange={(e) => setNewAssignee(e.target.value)}
+            aria-label="Assignee"
+            className={inputCls}
+          >
+            <option value="">Assignee</option>
+            {members.map((m) => (
+              <option key={m.userId} value={m.userId}>
+                {m.email}
+              </option>
+            ))}
+          </select>
           <button type="submit" disabled={adding || !title.trim()} className={btnCls}>
             {adding ? "Adding..." : "+ Add ticket"}
           </button>
           {addError && <span className="text-sm text-red-600 dark:text-red-400">{addError}</span>}
         </div>
-        {board.tags && (
-          <TagPicker
-            label={board.tags.label}
-            tags={tagCatalog}
-            value={newTags}
-            onChange={setNewTags}
-            onCreate={createTag}
+        {tagFieldList.map((f) => (
+          <FieldInput
+            key={f.id}
+            field={f}
+            value={newValues[f.id] ?? []}
+            onChange={(v) => setNewValue(f.id, v)}
+            ctx={ctx}
+            className={inputCls}
           />
-        )}
+        ))}
         {/* The description only appears once there's something to describe. */}
         {title.trim() && (
           <textarea
@@ -323,7 +347,7 @@ export default function Board({
         )}
       </form>
 
-      {filterField && filterOptions.length > 0 && (
+      {filterOptions.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           <Chip active={activeFilter === null} onClick={() => setFilterValue(null)}>
             All
@@ -336,26 +360,32 @@ export default function Board({
         </div>
       )}
 
-      {board.tags && tagCatalog.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Filter by ${board.tags.label}`}>
-          <span className="text-xs text-zinc-500">Filter by {board.tags.label}</span>
-          <Chip active={activeTagFilter.length === 0} onClick={() => setTagFilter([])}>
-            All
-          </Chip>
-          {tagCatalog.map((t) => {
-            const on = activeTagFilter.includes(t.id);
-            return (
-              <Chip
-                key={t.id}
-                active={on}
-                onClick={() => setTagFilter(on ? activeTagFilter.filter((id) => id !== t.id) : [...activeTagFilter, t.id])}
-              >
-                {t.name}
-              </Chip>
-            );
-          })}
-        </div>
-      )}
+      {tagFieldList.map((f) => {
+        const catalog = tagCatalogs[f.id] ?? [];
+        const active = activeTagFilters[f.id];
+        const setActive = (ids: string[]) => setTagFilters((prev) => ({ ...prev, [f.id]: ids }));
+        if (catalog.length === 0) return null;
+        return (
+          <div key={f.id} className="flex flex-wrap items-center gap-2" role="group" aria-label={`Filter by ${f.label}`}>
+            <span className="text-xs text-zinc-500">Filter by {f.label}</span>
+            <Chip active={active.length === 0} onClick={() => setActive([])}>
+              All
+            </Chip>
+            {catalog.map((t) => {
+              const on = active.includes(t.id);
+              return (
+                <Chip
+                  key={t.id}
+                  active={on}
+                  onClick={() => setActive(on ? active.filter((id) => id !== t.id) : [...active, t.id])}
+                >
+                  {t.name}
+                </Chip>
+              );
+            })}
+          </div>
+        );
+      })}
 
       <div className="flex gap-4 overflow-x-auto pb-4">
         {board.columns.map((col, colIdx) => {
@@ -372,11 +402,8 @@ export default function Board({
                     key={ticket.id}
                     ticket={ticket}
                     board={board}
-                    projectsMap={projectsMap}
-                    membersMap={membersMap}
-                    tagCatalog={tagCatalog}
-                    tagsMap={tagsMap}
-                    onCreateTag={createTag}
+                    ctx={ctx}
+                    tagMaps={tagMaps}
                     busy={busy.has(ticket.id)}
                     canLeft={colIdx > 0}
                     canRight={colIdx < board.columns.length - 1}
@@ -397,10 +424,7 @@ export default function Board({
           key={openTicket.id}
           board={board}
           ticket={openTicket}
-          membersMap={membersMap}
-          projectsMap={projectsMap}
-          tagCatalog={tagCatalog}
-          onCreateTag={createTag}
+          ctx={ctx}
           currentUserId={currentUserId}
           busy={busy.has(openTicket.id)}
           onClose={closePanel}
@@ -442,11 +466,8 @@ function Chip({
 function Card({
   ticket,
   board,
-  projectsMap,
-  membersMap,
-  tagCatalog,
-  tagsMap,
-  onCreateTag,
+  ctx,
+  tagMaps,
   busy,
   canLeft,
   canRight,
@@ -457,11 +478,8 @@ function Card({
 }: {
   ticket: Ticket;
   board: BoardDef;
-  projectsMap: Map<string, string>;
-  membersMap: Map<string, string>;
-  tagCatalog: TagOption[];
-  tagsMap: Map<string, TagOption>;
-  onCreateTag: (name: string) => Promise<TagOption | string>;
+  ctx: FieldContext;
+  tagMaps: Record<string, Map<string, TagOption>>;
   busy: boolean;
   canLeft: boolean;
   canRight: boolean;
@@ -470,15 +488,19 @@ function Card({
   onSave: (ticket: Ticket, edits: TicketEdits) => Promise<string | null>;
   onOpen: (ticket: Ticket) => void;
 }) {
-  const assigneeEmail = ticket.assigneeId ? membersMap.get(ticket.assigneeId) : undefined;
+  const assigneeEmail = ticket.assigneeId ? ctx.membersMap.get(ticket.assigneeId) : undefined;
   const description = ticket.description ?? "";
   const label = ticketLabel(board, ticket);
+  const fields = activeFields(board);
+  const tagFieldList = fields.filter((f) => f.type === "tags");
+
+  const tagsOf = (t: Ticket) => Object.fromEntries(tagFieldList.map((f) => [f.id, fieldList(t, f)]));
 
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(ticket.title);
   const [draftDescription, setDraftDescription] = useState(description);
   const [draftPriority, setDraftPriority] = useState(ticket.priority ?? "");
-  const [draftTags, setDraftTags] = useState<string[]>(ticket.tags ?? []);
+  const [draftTags, setDraftTags] = useState<Record<string, string[]>>(() => tagsOf(ticket));
   const [editError, setEditError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
 
@@ -489,7 +511,7 @@ function Card({
     setDraftTitle(ticket.title);
     setDraftDescription(description);
     setDraftPriority(ticket.priority ?? "");
-    setDraftTags(ticket.tags ?? []);
+    setDraftTags(tagsOf(ticket));
     setEditError(null);
     setEditing(true);
   }
@@ -510,7 +532,7 @@ function Card({
       title: draftTitle.trim(),
       description: draftDescription.trim(),
       priority: draftPriority,
-      ...(board.tags ? { tags: draftTags } : {}),
+      ...(tagFieldList.length ? { fields: draftTags } : {}),
     });
     if (error) setEditError(error);
     else cancelEditing();
@@ -546,15 +568,17 @@ function Card({
             <option value={draftPriority}>{draftPriority}</option>
           )}
         </select>
-        {board.tags && (
-          <TagPicker
-            label={board.tags.label}
-            tags={tagCatalog}
-            value={draftTags}
-            onChange={setDraftTags}
-            onCreate={onCreateTag}
+        {tagFieldList.map((f) => (
+          <FieldInput
+            key={f.id}
+            field={f}
+            value={draftTags[f.id] ?? []}
+            onChange={(v) => setDraftTags((prev) => ({ ...prev, [f.id]: Array.isArray(v) ? v : [] }))}
+            ctx={ctx}
+            className={cardInputCls}
+            scope={`card-${ticket.id}`}
           />
-        )}
+        ))}
         <textarea
           value={draftDescription}
           onChange={(e) => setDraftDescription(e.target.value)}
@@ -589,27 +613,25 @@ function Card({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           {label && <p className="text-[11px] font-medium text-zinc-400">{label}</p>}
-          {board.fields.map((f) => {
-            const val =
-              f.type === "project"
-                ? ticket.projectId
-                  ? projectsMap.get(ticket.projectId)
-                  : undefined
-                : ticket[f.key];
+          {fields.map((f) => {
+            if (f.type === "tags") {
+              const ids = fieldList(ticket, f);
+              return ids.length > 0 ? (
+                <div key={f.id} className="mb-1 flex flex-wrap gap-1" aria-label={f.label}>
+                  {ids.map((id) => {
+                    const tag = tagMaps[f.id]?.get(id);
+                    return tag ? <TagChip key={id} tag={tag} /> : null;
+                  })}
+                </div>
+              ) : null;
+            }
+            const val = displayValue(f, ticket, ctx);
             return val ? (
-              <p key={f.key} className="text-xs text-zinc-500">
+              <p key={f.id} className="text-xs text-zinc-500">
                 {val}
               </p>
             ) : null;
           })}
-          {ticket.tags && ticket.tags.length > 0 && (
-            <div className="mb-1 flex flex-wrap gap-1">
-              {ticket.tags.map((id) => {
-                const tag = tagsMap.get(id);
-                return tag ? <TagChip key={id} tag={tag} /> : null;
-              })}
-            </div>
-          )}
           <p className="text-sm text-black dark:text-zinc-50 break-words">{ticket.title}</p>
           {description && (
             <>

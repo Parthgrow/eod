@@ -1,15 +1,15 @@
 import Link from "next/link";
-import { BOARDS } from "@/lib/boards";
+import type { Board } from "@/lib/boards";
 
 // Segmented-pill nav across the boards. Each tab is a link to /board/{slug};
 // the active board is filled/highlighted. Dividers separate inactive neighbours
 // and disappear next to the active pill so it reads cleanly.
-export default function BoardTabs({ activeSlug }: { activeSlug: string }) {
+export default function BoardTabs({ boards, activeSlug }: { boards: Pick<Board, "id" | "slug" | "title">[]; activeSlug: string }) {
   return (
     <nav className="inline-flex items-center rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1">
-      {BOARDS.map((b, i) => {
+      {boards.map((b, i) => {
         const active = b.slug === activeSlug;
-        const prevActive = i > 0 && BOARDS[i - 1].slug === activeSlug;
+        const prevActive = i > 0 && boards[i - 1].slug === activeSlug;
         return (
           <span key={b.id} className="flex items-center">
             {i > 0 && (

@@ -4,16 +4,23 @@ import {
   boardTicketKey,
   boardTicketsIndexKey,
   orgMembersKey,
+  projectKey,
   ticketMessagesKey,
   ticketMetaKey,
   ticketNumbersKey,
   ticketPayloadsKey,
   ticketSeqKey,
 } from "@/lib/kv-keys";
-import { effectiveFields, isColumn, PRIORITIES, type Board } from "@/lib/boards";
+import { activeFields, isColumn, PRIORITIES, type Board, type FieldDef } from "@/lib/boards";
 import { findOrCreateProjectByName } from "@/lib/projects-store";
 import { resolveTagIds } from "@/lib/tags-store";
-import type { Ticket, TicketMessage, TicketPayload } from "@/lib/tickets";
+import {
+  normalizeTicket,
+  type FieldValue,
+  type Ticket,
+  type TicketMessage,
+  type TicketPayload,
+} from "@/lib/tickets";
 
 // Scoped to an organization AND a board: every function takes the caller's orgId
 // (only ever from their session), so a user can't reach another org's tickets.
@@ -25,6 +32,7 @@ const MAX_MESSAGE_LENGTH = 5000;
 const MAX_MESSAGES_PER_TICKET = 200;
 const MAX_PAYLOAD_BODY = 100_000;
 const MAX_PAYLOADS_PER_TICKET = 50;
+const MAX_TEXT_FIELD = 200;
 
 // ---- numbering + counters ---------------------------------------------------
 // Numbers and counts live in a per-board meta hash, not in the ticket JSON, so
@@ -60,36 +68,37 @@ function decorate(ticket: Ticket, meta: Meta): Ticket {
   };
 }
 
-export async function listTickets(orgId: string, boardId: string): Promise<Ticket[]> {
-  const ids = await kv.smembers<string[]>(boardTicketsIndexKey(orgId, boardId));
+export async function listTickets(orgId: string, board: Board): Promise<Ticket[]> {
+  const ids = await kv.smembers<string[]>(boardTicketsIndexKey(orgId, board.id));
   if (!ids.length) return [];
 
   const [items, meta] = await Promise.all([
-    Promise.all(ids.map((id) => kv.get<Ticket>(boardTicketKey(orgId, boardId, id)))),
-    loadMeta(orgId, boardId),
+    Promise.all(ids.map((id) => kv.get<Ticket>(boardTicketKey(orgId, board.id, id)))),
+    loadMeta(orgId, board.id),
   ]);
 
   const tickets = items
     .filter((t): t is Ticket => t !== null)
+    .map((t) => normalizeTicket(t, board))
     .sort((a, b) => a.createdAt - b.createdAt);
 
   // Tickets that predate numbering get one now, oldest first, so numbers follow
   // creation order. This only writes to the meta hashes, never to a ticket.
   for (const t of tickets) {
-    if (!meta[`${t.id}:n`]) meta[`${t.id}:n`] = await assignNumber(orgId, boardId, t.id);
+    if (!meta[`${t.id}:n`]) meta[`${t.id}:n`] = await assignNumber(orgId, board.id, t.id);
   }
 
   return tickets.map((t) => decorate(t, meta));
 }
 
 // One ticket with its number and counters, or null if it isn't on this board.
-export async function getTicket(orgId: string, boardId: string, id: string): Promise<Ticket | null> {
-  const ticket = await kv.get<Ticket>(boardTicketKey(orgId, boardId, id));
+export async function getTicket(orgId: string, board: Board, id: string): Promise<Ticket | null> {
+  const ticket = await kv.get<Ticket>(boardTicketKey(orgId, board.id, id));
   if (!ticket) return null;
 
-  const meta = await loadMeta(orgId, boardId);
-  if (!meta[`${id}:n`]) meta[`${id}:n`] = await assignNumber(orgId, boardId, id);
-  return decorate(ticket, meta);
+  const meta = await loadMeta(orgId, board.id);
+  if (!meta[`${id}:n`]) meta[`${id}:n`] = await assignNumber(orgId, board.id, id);
+  return decorate(normalizeTicket(ticket, board), meta);
 }
 
 // Resolves a human ticket number (the 42 in SUP-42) to the ticket's id.
@@ -102,57 +111,148 @@ export async function getTicketIdByNumber(
   return id ? String(id) : null;
 }
 
+// ---- field values -------------------------------------------------------------
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+// Turns one field's input into its stored value. `undefined` = blank (left out).
+//   text    — the text
+//   select  — an option id or label -> the option id
+//   tags    — a list of tag ids or names -> tag ids
+//   member  — a userId of an org member
+//   project — a project id, or a name (found or created) -> the project id
+async function resolveFieldValue(
+  orgId: string,
+  board: Board,
+  field: FieldDef,
+  raw: unknown,
+  actorId: string
+): Promise<{ value: FieldValue | undefined } | StoreError> {
+  if (raw === undefined || raw === null) return { value: undefined };
+
+  if (field.type === "tags") {
+    const ids = await resolveTagIds(orgId, board, field, raw);
+    if ("error" in ids) return ids;
+    return { value: ids.length ? ids : undefined };
+  }
+
+  if (typeof raw !== "string") return { error: `${field.label} must be text.` };
+  const value = raw.trim();
+  if (!value) return { value: undefined };
+
+  switch (field.type) {
+    case "text":
+      if (value.length > MAX_TEXT_FIELD) {
+        return { error: `${field.label} can be at most ${MAX_TEXT_FIELD} characters.` };
+      }
+      return { value };
+    case "select": {
+      const v = value.toLowerCase();
+      const option = field.options.find((o) => o.id === value || o.label.toLowerCase() === v);
+      return option ? { value: option.id } : { error: `${field.label} is invalid.` };
+    }
+    case "member": {
+      const ok = await kv.sismember(orgMembersKey(orgId), value);
+      return ok ? { value } : { error: `${field.label} is not a valid member.` };
+    }
+    case "project": {
+      if ((await kv.exists(projectKey(orgId, value))) === 1) return { value };
+      // Otherwise it's a project *name*: reuse or create the project, store its id.
+      const project = await findOrCreateProjectByName(orgId, value, actorId);
+      return { value: project.id };
+    }
+  }
+}
+
+// Field input from a request: `fields` keyed by field id. Older clients sent the
+// original boards' fields at the top level (`provider`, `projectId`, `tags`).
+function fieldInput(board: Board, input: Record<string, unknown>): Record<string, unknown> {
+  if (isRecord(input.fields)) return input.fields;
+  const out: Record<string, unknown> = {};
+  for (const f of board.fields) if (f.id in input) out[f.id] = input[f.id];
+  return out;
+}
+
+type FieldChanges = { set: Record<string, FieldValue>; clear: string[] };
+
+// Validates field input against the board. On create every active field is
+// checked (required ones must have a value); on update only the fields sent.
+async function collectFields(
+  orgId: string,
+  board: Board,
+  input: Record<string, unknown>,
+  mode: "create" | "update",
+  actorId: string
+): Promise<FieldChanges | StoreError> {
+  const changes: FieldChanges = { set: {}, clear: [] };
+
+  if (mode === "update") {
+    for (const id of Object.keys(input)) {
+      const field = board.fields.find((f) => f.id === id);
+      if (!field) return { error: `Unknown field "${id}".` };
+      if (field.archivedAt) return { error: `${field.label} is archived and can't be changed.` };
+    }
+  }
+
+  const fields = mode === "create" ? activeFields(board) : activeFields(board).filter((f) => f.id in input);
+  for (const field of fields) {
+    const result = await resolveFieldValue(orgId, board, field, input[field.id], actorId);
+    if ("error" in result) return result;
+    if (result.value === undefined) {
+      if (field.required) return { error: `${field.label} is required.` };
+      changes.clear.push(field.id);
+    } else {
+      changes.set[field.id] = result.value;
+    }
+  }
+  return changes;
+}
+
+async function resolveAssignee(orgId: string, raw: unknown): Promise<{ value: string | undefined } | StoreError> {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) return { value: undefined };
+  const ok = await kv.sismember(orgMembersKey(orgId), value);
+  return ok ? { value } : { error: "Assignee is not a valid member." };
+}
+
+function resolvePriority(raw: unknown): { value: string | undefined } | StoreError {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) return { value: undefined };
+  return (PRIORITIES as readonly string[]).includes(value) ? { value } : { error: "Priority is invalid." };
+}
+
+// ---- tickets -----------------------------------------------------------------
+
 export async function createTicket(
   orgId: string,
   board: Board,
   input: Record<string, unknown>,
   createdBy: string
-): Promise<Ticket | { error: string }> {
+): Promise<Ticket | StoreError> {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   if (!title) return { error: "Title is required." };
 
   const description = typeof input.description === "string" ? input.description.trim() : "";
 
-  // Collect + validate the board's fields plus the universal ones (e.g. assignee).
-  const extra: Partial<Ticket> = {};
-  for (const spec of effectiveFields(board)) {
-    const raw = input[spec.key];
-    const value = typeof raw === "string" ? raw.trim() : "";
-    if (!value) {
-      if (spec.required) return { error: `${spec.label} is required.` };
-      continue;
-    }
-
-    if (spec.type === "select" && spec.options && !spec.options.includes(value)) {
-      return { error: `${spec.label} is invalid.` };
-    } else if (spec.type === "member") {
-      const ok = await kv.sismember(orgMembersKey(orgId), value);
-      if (!ok) return { error: `${spec.label} is not a valid member.` };
-      extra[spec.key] = value; // assigneeId = userId
-    } else if (spec.type === "project") {
-      // The input holds a project *name*; reuse or create the project, store its id.
-      const project = await findOrCreateProjectByName(orgId, value, createdBy);
-      extra[spec.key] = project.id; // projectId
-    } else {
-      extra[spec.key] = value; // text / select
-    }
-  }
-
-  // Tags (multi-select) on boards that have a tag catalog. Absent when empty.
-  if (board.tags && input.tags !== undefined && input.tags !== null) {
-    const tags = await resolveTagIds(orgId, board, input.tags);
-    if ("error" in tags) return { error: tags.error };
-    if (tags.length) extra.tags = tags;
-  }
+  const priority = resolvePriority(input.priority);
+  if ("error" in priority) return priority;
+  const assignee = await resolveAssignee(orgId, input.assigneeId);
+  if ("error" in assignee) return assignee;
+  const fields = await collectFields(orgId, board, fieldInput(board, input), "create", createdBy);
+  if ("error" in fields) return fields;
 
   const now = Date.now();
   const ticket: Ticket = {
-    ...extra,
     id: crypto.randomUUID(),
     boardId: board.id,
     title,
     ...(description ? { description } : {}),
     status: board.initialStatus,
+    ...(priority.value ? { priority: priority.value } : {}),
+    ...(assignee.value ? { assigneeId: assignee.value } : {}),
+    ...(Object.keys(fields.set).length ? { fields: fields.set } : {}),
     createdAt: now,
     updatedAt: now,
     createdBy,
@@ -167,23 +267,27 @@ export async function createTicket(
   return { ...ticket, number, messageCount: 0, payloadCount: 0 };
 }
 
-// A ticket's own editable fields. Only the keys present are touched, so the same
-// call covers a column move (status) and an edit of the freeform text.
+// A ticket's editable properties. Only the keys present are touched, so the same
+// call covers a column move (status) and an edit of anything else. A blank value
+// ("" or []) clears an optional property.
 export type TicketEdits = {
   status?: string;
   title?: string;
   description?: string;
   priority?: string;
-  tags?: unknown; // replaces the whole list; [] clears it
+  assigneeId?: string;
+  fields?: Record<string, unknown>; // field id -> value (see resolveFieldValue)
 };
 
 export async function updateTicket(
   orgId: string,
   board: Board,
   id: string,
-  edits: TicketEdits
-): Promise<Ticket | null | { error: string }> {
+  edits: TicketEdits,
+  actorId: string
+): Promise<Ticket | null | StoreError> {
   const patch: Partial<Ticket> = {};
+  const clear: ("description" | "priority" | "assigneeId")[] = [];
 
   if (edits.status !== undefined) {
     if (!isColumn(board, edits.status)) return { error: "Invalid status." };
@@ -196,48 +300,52 @@ export async function updateTicket(
     patch.title = title;
   }
 
-  // An empty description means "remove it", so the field is dropped rather than
+  // An empty description means "remove it", so the key is dropped rather than
   // stored as "" — keeping absent and blank the same thing everywhere.
-  let clearDescription = false;
   if (edits.description !== undefined) {
     const description = edits.description.trim();
     if (description) patch.description = description;
-    else clearDescription = true;
+    else clear.push("description");
   }
 
-  // Priority is universal and optional; an empty value clears it, same as description.
-  let clearPriority = false;
   if (edits.priority !== undefined) {
-    const priority = edits.priority.trim();
-    if (!priority) {
-      clearPriority = true;
-    } else if (!(PRIORITIES as readonly string[]).includes(priority)) {
-      return { error: "Priority is invalid." };
-    } else {
-      patch.priority = priority;
-    }
+    const priority = resolvePriority(edits.priority);
+    if ("error" in priority) return priority;
+    if (priority.value) patch.priority = priority.value;
+    else clear.push("priority");
   }
 
-  // Tags replace the whole list; an empty list removes the key.
-  let clearTags = false;
-  if (edits.tags !== undefined) {
-    const tags = await resolveTagIds(orgId, board, edits.tags);
-    if ("error" in tags) return { error: tags.error };
-    if (tags.length) patch.tags = tags;
-    else clearTags = true;
+  if (edits.assigneeId !== undefined) {
+    const assignee = await resolveAssignee(orgId, edits.assigneeId);
+    if ("error" in assignee) return assignee;
+    if (assignee.value) patch.assigneeId = assignee.value;
+    else clear.push("assigneeId");
   }
 
-  if (!clearDescription && !clearPriority && !clearTags && Object.keys(patch).length === 0) {
+  let fieldChanges: FieldChanges = { set: {}, clear: [] };
+  if (edits.fields !== undefined) {
+    if (!isRecord(edits.fields)) return { error: "Fields must be an object of field id to value." };
+    const changes = await collectFields(orgId, board, edits.fields, "update", actorId);
+    if ("error" in changes) return changes;
+    fieldChanges = changes;
+  }
+
+  const fieldCount = Object.keys(fieldChanges.set).length + fieldChanges.clear.length;
+  if (clear.length === 0 && fieldCount === 0 && Object.keys(patch).length === 0) {
     return { error: "Nothing to update." };
   }
 
-  const existing = await kv.get<Ticket>(boardTicketKey(orgId, board.id, id));
-  if (!existing) return null;
+  const stored = await kv.get<Ticket>(boardTicketKey(orgId, board.id, id));
+  if (!stored) return null;
+  const existing = normalizeTicket(stored, board); // writes always use the current shape
 
   const updated: Ticket = { ...existing, ...patch, updatedAt: Date.now() };
-  if (clearDescription) delete updated.description;
-  if (clearPriority) delete updated.priority;
-  if (clearTags) delete updated.tags;
+  for (const key of clear) delete updated[key];
+
+  const fields: Record<string, FieldValue> = { ...existing.fields, ...fieldChanges.set };
+  for (const fid of fieldChanges.clear) delete fields[fid];
+  if (Object.keys(fields).length) updated.fields = fields;
+  else delete updated.fields;
 
   await kv.set(boardTicketKey(orgId, board.id, id), updated);
   return updated;

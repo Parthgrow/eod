@@ -22,9 +22,11 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 
 ## Boards
 
-Boards are defined in code in `lib/boards.ts`: **API integrations** (`/board/api`), **Support** (`/board/support`), **General** (`/board/general`) and **LOS & CRM** (`/board/los`).
+Boards are data, stored per workspace (`lib/boards.ts` is the model, `lib/boards-store.ts` the store). Each board has its own columns and its own fields (text, select, tags, member, project), on top of the built-in title, description, status, priority and assignee. See `docs/database-schema.md`.
 
-**LOS & CRM** tracks work on the LOS instances that share one codebase. Each card can be tagged with one or more LOS (multi-select). The defaults are `Richpay`, `Richman` and `Kuberloan`; add more with **+ New** in any tag picker. Filter the board by one or more LOS with the chips above the columns. To give another board tags, add a `tags: { label, defaults }` entry to its definition.
+A workspace that hasn't created or edited a board yet sees the original four from `lib/board-templates.ts`: **API integrations** (`/board/api`), **Support** (`/board/support`), **General** (`/board/general`) and **LOS & CRM** (`/board/los`). Personal (solo) workspaces see General plus any of the others they already have tickets on.
+
+**LOS & CRM** tracks work on the LOS instances that share one codebase. Each card can be tagged with one or more LOS (a tags field). The defaults are `Richpay`, `Richman` and `Kuberloan`; add more with **+ New** in any tag picker. Filter the board by one or more LOS with the chips above the columns.
 
 ## MCP server (connect Claude)
 
@@ -32,7 +34,7 @@ The app ships an [MCP](https://modelcontextprotocol.io) server so Claude (Claude
 
 `whoami`, `get_stats`, `list_boards`, `list_tickets`, `get_ticket`, `create_ticket`, `update_ticket`, `delete_ticket`, `add_ticket_message`, `add_ticket_payload`, `list_tags`, `create_tag`, `list_projects`, `create_project`, `list_members`, `get_eod`, `list_eod_entries`, `save_eod`.
 
-The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, past EOD days are write-once). Everything is scoped to the token owner's workspace; the workspace is read from the user record, never from tool input.
+The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, EOD days older than yesterday are write-once). Everything is scoped to the token owner's workspace; the workspace is read from the user record, never from tool input.
 
 ### Remote server (Claude Code)
 
