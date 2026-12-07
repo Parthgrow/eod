@@ -67,7 +67,7 @@ in, its own fields, and which side-panel features it has.
 |-----|------|-------|---------|
 | `org:{orgId}:boards` | zset | member `boardId`, score = tab position | The org's boards, in tab order |
 | `org:{orgId}:board:{boardId}:def` | json | `{ id, slug, title, prefix, prefixAliases?, columns: [{ id, label }], initialStatus, fields: FieldDef[], features: { conversation, payloads }, version, createdAt, createdBy?, updatedAt, archivedAt? }` | One board definition |
-| `org:{orgId}:boards_lock` | string (10s TTL) | random token | Held while a board change is saved, so two changes can't race (e.g. both take the same slug) |
+| `org:{orgId}:boards_lock` | string (60s TTL) | random token | Held while a board change is saved, so two changes can't race (e.g. both take the same slug) |
 
 **Ids never change; names do.** `boardId`, column ids, field ids and select
 option ids are set once and stored on tickets. Titles, slugs, prefixes and
@@ -99,7 +99,9 @@ a 409 instead of overwriting someone else's change. Rules:
 - Changing the prefix keeps the old one in `prefixAliases`; prefixes (current
   and earlier) can't be reused by another board.
 - Removing a column requires a column to move its tickets to; the tickets are
-  moved first, then the board is saved.
+  moved first (batched), then the board is saved. A ticket whose status isn't
+  a column (e.g. written by someone mid-removal) shows in the board's start
+  column and is repaired on its next edit, so it can never disappear.
 - A new required field applies to new tickets; editing an older ticket doesn't
   force it unless that field is being edited.
 - Fields are archived, not deleted (values stay on tickets; restore brings them

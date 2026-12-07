@@ -72,7 +72,14 @@ export async function getBoardByPrefix(orgId: string, prefix: string): Promise<B
 // Board changes run one at a time per org (a short KV lock), so two people
 // can't both take the same slug or prefix, or overwrite each other's edit.
 
-const LOCK_TTL_MS = 10_000;
+// Long enough for the slowest change (removing a column on a board with
+// thousands of tickets, done in batches); short enough that a crashed request
+// doesn't block board edits for long.
+const LOCK_TTL_MS = 60_000;
+
+// Deletes the lock only if we still hold it (one atomic step, so we can never
+// release a lock someone else took after ours expired).
+const RELEASE_LOCK = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end`;
 
 async function withBoardsLock<T>(orgId: string, fn: () => Promise<T>): Promise<T | OpError> {
   const key = boardsLockKey(orgId);
@@ -84,7 +91,7 @@ async function withBoardsLock<T>(orgId: string, fn: () => Promise<T>): Promise<T
   try {
     return await fn();
   } finally {
-    if ((await kv.get<string>(key)) === token) await kv.del(key);
+    await kv.eval(RELEASE_LOCK, [key], [token]);
   }
 }
 
