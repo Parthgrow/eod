@@ -9,8 +9,10 @@ import {
 } from "@/lib/kv-keys";
 import {
   domainOf,
+  isMemberRole,
   isPublicDomain,
   type Membership,
+  type MemberRole,
   type Organization,
 } from "@/lib/org";
 
@@ -32,8 +34,10 @@ export async function resolveOrgForUser(user: {
   const orgId = personal ? `personal:${user.id}` : domain;
   const now = Date.now();
 
-  // Create the org row only if it doesn't exist yet.
+  // Create the org row only if it doesn't exist yet. Whoever creates it is its admin.
+  let createdOrg = false;
   if (!(await kv.exists(orgKey(orgId)))) {
+    createdOrg = true;
     const org: Organization = {
       id: orgId,
       kind: personal ? "personal" : "team",
@@ -50,7 +54,7 @@ export async function resolveOrgForUser(user: {
     const membership: Membership = {
       userId: user.id,
       orgId,
-      role: "member",
+      role: createdOrg ? "admin" : "member",
       joinedAt: now,
     };
     await kv.hset(orgMemberKey(orgId, user.id), membership);
@@ -88,4 +92,12 @@ export async function getUserContext(userId: string): Promise<UserContext | null
   const user = await kv.hgetall<{ id?: string; email?: string; orgId?: string }>(userKey(userId));
   if (!user?.email || !user.orgId) return null;
   return { userId, email: user.email, orgId: user.orgId };
+}
+
+// A member's role, or null if they aren't a member of the org. Rows written
+// before roles existed have no usable role; they read as "member".
+export async function getMemberRole(orgId: string, userId: string): Promise<MemberRole | null> {
+  const row = await kv.hgetall<{ role?: string }>(orgMemberKey(orgId, userId));
+  if (!row) return null;
+  return isMemberRole(row.role) ? row.role : "member";
 }
