@@ -164,7 +164,9 @@ export default function TicketPanel({
     const error = await onSaveEdits(ticket, {
       title: title.trim(),
       description: description.trim(),
-      priority,
+      // Only when changed: an older value (e.g. "high") would fail validation
+      // and block an unrelated edit.
+      ...(priority !== (ticket.priority ?? "") ? { priority } : {}),
       ...(assignee !== (ticket.assigneeId ?? "") ? { assigneeId: assignee } : {}),
       ...(changedFields.length
         ? { fields: Object.fromEntries(changedFields.map((f) => [f.id, values[f.id] ?? ""])) }

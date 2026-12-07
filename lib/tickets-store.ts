@@ -133,6 +133,7 @@ async function resolveFieldValue(
   if (raw === undefined || raw === null) return { value: undefined };
 
   if (field.type === "tags") {
+    if (raw === "") return { value: undefined }; // "" clears, like []
     const ids = await resolveTagIds(orgId, board, field, raw);
     if ("error" in ids) return ids;
     return { value: ids.length ? ids : undefined };

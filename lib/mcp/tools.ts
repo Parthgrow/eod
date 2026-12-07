@@ -171,9 +171,25 @@ function fieldOrThrow(board: Board, key: string): FieldDef {
 }
 
 // Tool `fields` input ({ id or label: value }) -> store input keyed by field id.
-function fieldsInput(board: Board, input: Record<string, string | string[]> | undefined): Record<string, unknown> {
+// Member fields take an email, a userId or "me" (the store wants the userId);
+// "" on a tags field clears it, like [] does.
+function fieldsInput(
+  board: Board,
+  input: Record<string, string | string[]> | undefined,
+  me: UserContext,
+  members: OrgMember[]
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input ?? {})) out[fieldOrThrow(board, key).id] = value;
+  for (const [key, value] of Object.entries(input ?? {})) {
+    const field = fieldOrThrow(board, key);
+    if (field.type === "member" && typeof value === "string" && value.trim()) {
+      out[field.id] = value.trim().toLowerCase() === "me" ? me.userId : resolveMember(members, value).userId;
+    } else if (field.type === "tags" && value === "") {
+      out[field.id] = [];
+    } else {
+      out[field.id] = value;
+    }
+  }
   return out;
 }
 
@@ -254,7 +270,7 @@ function presentBoard(b: Board) {
       ...(f.type === "select" ? { options: f.options.map((o) => o.label) } : {}),
       ...(f.type === "tags" ? { multiSelect: true, hint: "Tag names; see list_tags." } : {}),
       ...(f.type === "project" ? { hint: "A project name; created if it doesn't exist." } : {}),
-      ...(f.type === "member" ? { hint: "A member email or userId." } : {}),
+      ...(f.type === "member" ? { hint: 'A member email, userId, or "me".' } : {}),
     })),
     features: b.features,
   };
@@ -480,7 +496,7 @@ export function registerTools(server: McpServer, userId: string): void {
       const board = await boardOrThrow(me.orgId, args.board);
       const l = await lookups(me.orgId);
 
-      const fields = fieldsInput(board, args.fields);
+      const fields = fieldsInput(board, args.fields, me, l.members);
       legacyFieldArgs(board, args, fields);
       const input: Record<string, unknown> = {
         title: args.title,
@@ -533,7 +549,7 @@ export function registerTools(server: McpServer, userId: string): void {
           a === "" ? "" : a.toLowerCase() === "me" ? me.userId : resolveMember(await listMembers(me.orgId), a).userId;
       }
       if (args.fields !== undefined || args.tags !== undefined) {
-        const fields = fieldsInput(board, args.fields);
+        const fields = fieldsInput(board, args.fields, me, await listMembers(me.orgId));
         legacyFieldArgs(board, { tags: args.tags }, fields);
         edits.fields = fields;
       }

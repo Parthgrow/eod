@@ -531,7 +531,7 @@ function Card({
     const error = await onSave(ticket, {
       title: draftTitle.trim(),
       description: draftDescription.trim(),
-      priority: draftPriority,
+      ...(draftPriority !== (ticket.priority ?? "") ? { priority: draftPriority } : {}),
       ...(tagFieldList.length ? { fields: draftTags } : {}),
     });
     if (error) setEditError(error);
