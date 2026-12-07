@@ -370,6 +370,28 @@ export async function removeTicket(orgId: string, boardId: string, id: string): 
   return true;
 }
 
+// Moves every ticket in column `from` to column `to` (used when a column is
+// removed; runs under the board lock). Each ticket is read just before it is
+// written, keeping the window for a concurrent edit to slip in very small.
+// Returns how many moved.
+export async function moveTicketsBetweenColumns(
+  orgId: string,
+  board: Board,
+  from: string,
+  to: string
+): Promise<number> {
+  const ids = await kv.smembers<string[]>(boardTicketsIndexKey(orgId, board.id));
+  let moved = 0;
+  for (const id of ids) {
+    const key = boardTicketKey(orgId, board.id, String(id));
+    const stored = await kv.get<Ticket>(key);
+    if (!stored || stored.status !== from) continue;
+    await kv.set(key, { ...normalizeTicket(stored, board), status: to, updatedAt: Date.now() });
+    moved++;
+  }
+  return moved;
+}
+
 // ---- conversation + payloads ------------------------------------------------
 
 async function ticketExists(orgId: string, boardId: string, id: string): Promise<boolean> {

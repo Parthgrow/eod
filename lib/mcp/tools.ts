@@ -2,8 +2,9 @@ import "server-only";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { activeFields, PRIORITIES, tagFields, ticketLabel, type Board, type FieldDef } from "@/lib/boards";
-import { createBoard, getBoardByPrefix, getBoardBySlug, listBoards } from "@/lib/boards-store";
+import { activeFields, FIELD_TYPES, PRIORITIES, tagFields, ticketLabel, type Board, type FieldDef } from "@/lib/boards";
+import { createBoard, getBoardByPrefix, getBoardBySlug, listBoards, updateBoard } from "@/lib/boards-store";
+import { opAction, type BoardOp } from "@/lib/board-ops";
 import { BOARD_TEMPLATES } from "@/lib/board-templates";
 import { can } from "@/lib/authz";
 import {
@@ -42,10 +43,10 @@ import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type Tag
 // Boards differ per workspace, so nothing here hard-codes a board: tools look
 // boards up in the caller's org and agents learn them from list_boards.
 
-export const MCP_SERVER_INFO = { name: "eod", version: "1.2.0" } as const;
+export const MCP_SERVER_INFO = { name: "eod", version: "1.3.0" } as const;
 
 export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspace.
-- Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template.
+- Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template; update_board changes columns, fields and settings.
 - Besides title, description, status, priority (p1/p2/p3) and assignee, a ticket has its board's own fields. Pass them in \`fields\`, keyed by field id or label (see list_boards).
 - Tags fields (e.g. "LOS" on the los board) take a list of tag names; call list_tags for the names.
 - Tickets are referenced by their human id (e.g. SUP-42); a raw ticket uuid also works if you pass its board.
@@ -389,6 +390,71 @@ export function registerTools(server: McpServer, userId: string): void {
       const result = await createBoard(me.orgId, args, me.userId);
       if ("error" in result) throw new ToolError(result.error);
       return ok(presentBoard(result));
+    })
+  );
+
+  const opSchema = z.discriminatedUnion("op", [
+    z.object({ op: z.literal("rename"), title: z.string() }),
+    z.object({ op: z.literal("setSlug"), slug: z.string() }),
+    z.object({ op: z.literal("setPrefix"), prefix: z.string().describe("Old prefix keeps working for existing ids.") }),
+    z.object({ op: z.literal("setFeatures"), conversation: z.boolean().optional(), payloads: z.boolean().optional() }),
+    z.object({ op: z.literal("addColumn"), label: z.string() }),
+    z.object({ op: z.literal("renameColumn"), id: z.string().describe("Column id."), label: z.string() }),
+    z.object({ op: z.literal("reorderColumns"), ids: z.array(z.string()).describe("Every column id, in the new order.") }),
+    z.object({
+      op: z.literal("removeColumn"),
+      id: z.string(),
+      moveTo: z.string().describe("Column id its tickets move to."),
+    }),
+    z.object({ op: z.literal("setInitialStatus"), id: z.string().describe("Column new tickets start in.") }),
+    z.object({
+      op: z.literal("addField"),
+      field: z.object({
+        label: z.string(),
+        type: z.enum(FIELD_TYPES as [FieldDef["type"], ...FieldDef["type"][]]),
+        required: z.boolean().optional(),
+        options: z.array(z.string()).optional().describe("Choices, for type select."),
+      }),
+    }),
+    z.object({ op: z.literal("updateField"), id: z.string(), label: z.string().optional(), required: z.boolean().optional() }),
+    z.object({
+      op: z.literal("setOptions"),
+      id: z.string(),
+      options: z
+        .array(z.object({ id: z.string().optional(), label: z.string() }))
+        .describe("Full list of choices. Keep an option's id to keep tickets' values when renaming."),
+    }),
+    z.object({ op: z.literal("archiveField"), id: z.string() }),
+    z.object({ op: z.literal("restoreField"), id: z.string() }),
+    z.object({ op: z.literal("archive") }),
+    z.object({ op: z.literal("restore") }),
+  ]);
+
+  server.registerTool(
+    "update_board",
+    {
+      title: "Update board",
+      description:
+        "Changes a board's setup with a list of operations applied in order: rename, setSlug, setPrefix, setFeatures, addColumn, renameColumn, reorderColumns, removeColumn (moves its tickets to another column), setInitialStatus, addField, updateField, setOptions, archiveField, restoreField, archive, restore. Ids come from list_boards (column ids, field ids). Renames never touch tickets. Archived boards are hidden with their tickets until restored.",
+      inputSchema: {
+        board: z.string().min(1).describe("Board slug (archived boards too, to restore them)."),
+        ops: z.array(opSchema).min(1).max(50),
+      },
+      annotations: { ...WRITE, destructiveHint: true },
+    },
+    handler(userId, "update_board", async (args, me) => {
+      const board = await getBoardBySlug(me.orgId, args.board.trim().toLowerCase());
+      if (!board) {
+        const slugs = (await listBoards(me.orgId)).map((b) => b.slug);
+        throw new ToolError(`Unknown board "${args.board}". Use one of: ${slugs.join(", ")}.`);
+      }
+      const ops = args.ops as BoardOp[];
+      for (const action of new Set(ops.map(opAction))) {
+        if (!(await can(me, action))) throw new ToolError("You don't have permission to change this board.");
+      }
+      const result = await updateBoard(me.orgId, board.id, ops, undefined);
+      if ("error" in result) throw new ToolError(result.error);
+      return ok({ ...presentBoard(result), archived: !!result.archivedAt, archivedFields: result.fields.filter((f) => f.archivedAt).map((f) => ({ id: f.id, label: f.label })) });
     })
   );
 

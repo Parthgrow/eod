@@ -47,9 +47,14 @@ export default async function BoardPage({
       <main className="flex flex-1 w-full max-w-6xl mx-auto flex-col gap-6 py-12 px-6">
         <div className="w-full flex items-center justify-between gap-4">
           <BoardTabs boards={boards} activeSlug={board.slug} canCreate={permissions.canCreate} />
-          <Link href="/" className="text-sm text-zinc-500 hover:text-black dark:hover:text-white">
-            Back
-          </Link>
+          <div className="flex shrink-0 items-center gap-4 text-sm">
+            <Link href={`/board/${board.slug}/settings`} className="text-zinc-500 hover:text-black dark:hover:text-white">
+              Settings
+            </Link>
+            <Link href="/" className="text-zinc-500 hover:text-black dark:hover:text-white">
+              Back
+            </Link>
+          </div>
         </div>
         <Board
           board={board}

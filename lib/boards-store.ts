@@ -3,7 +3,16 @@ import { cache } from "react";
 import { kv } from "@vercel/kv";
 import { boardDefKey, boardsLockKey, boardTicketsIndexKey, orgBoardsKey } from "@/lib/kv-keys";
 import { matchesPrefix, newId, type Board } from "@/lib/boards";
-import { planNewBoard, type NewBoardInput, type OpError } from "@/lib/board-ops";
+import {
+  applyBoardOps,
+  planNewBoard,
+  reorderIds,
+  type BoardEffect,
+  type BoardOp,
+  type NewBoardInput,
+  type OpError,
+} from "@/lib/board-ops";
+import { moveTicketsBetweenColumns } from "@/lib/tickets-store";
 import { LEGACY_BOARDS, legacyBoardsFor } from "@/lib/board-templates";
 import { getOrg } from "@/lib/org-store";
 
@@ -117,5 +126,49 @@ export async function createBoard(orgId: string, input: NewBoardInput, actorId: 
     await kv.set(boardDefKey(orgId, board.id), board);
     await kv.zadd(orgBoardsKey(orgId), { score: await nextPosition(orgId), member: board.id });
     return board;
+  });
+}
+
+async function runEffect(orgId: string, board: Board, effect: BoardEffect): Promise<void> {
+  if (effect.kind === "moveTickets") await moveTicketsBetweenColumns(orgId, board, effect.from, effect.to);
+}
+
+// Applies edit operations to a board (see applyBoardOps). `expectedVersion` is
+// the version the editor started from; if someone saved in between, the edit is
+// refused rather than silently overwriting theirs. Ticket moves run before the
+// definition is saved, so a failure part-way leaves a valid board that can
+// simply be edited again.
+export async function updateBoard(
+  orgId: string,
+  boardId: string,
+  ops: BoardOp[],
+  expectedVersion: number | undefined
+): Promise<Board | OpError> {
+  return withBoardsLock(orgId, async () => {
+    const boards = await ensureStoredBoards(orgId);
+    const board = boards.find((b) => b.id === boardId);
+    if (!board) return { error: "Board not found.", status: 404 };
+    if (expectedVersion !== undefined && expectedVersion !== board.version) {
+      return { error: "Someone else changed this board. Reload to see their changes, then try again.", status: 409 };
+    }
+
+    const result = applyBoardOps(board, ops, { others: boards.filter((b) => b.id !== boardId), now: Date.now() });
+    if ("error" in result) return result;
+
+    for (const effect of result.effects) await runEffect(orgId, board, effect);
+    await kv.set(boardDefKey(orgId, boardId), result.board);
+    return result.board;
+  });
+}
+
+// Sets the tab order. `ids` must list every board (archived ones included).
+export async function reorderBoards(orgId: string, ids: unknown): Promise<Board[] | OpError> {
+  return withBoardsLock(orgId, async () => {
+    const boards = await ensureStoredBoards(orgId);
+    const order = reorderIds(boards.map((b) => b.id), ids);
+    if ("error" in order) return order;
+    const [first, ...rest] = order.map((member, score) => ({ score, member }));
+    await kv.zadd(orgBoardsKey(orgId), first, ...rest);
+    return loadBoards(orgId);
   });
 }
