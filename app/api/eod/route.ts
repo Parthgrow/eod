@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return Response.json({ error: "Invalid request body." }, { status: 400 });
 
-  // The save rules (today is editable, past days are write-once, no future
+  // The save rules (today and yesterday are editable, older days are write-once, no future
   // days) live in lib/eod.ts so the MCP tool applies exactly the same ones.
   const result = await saveEntry(
     { userId: session.userId, email: session.email, orgId: session.orgId },

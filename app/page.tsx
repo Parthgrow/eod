@@ -45,13 +45,18 @@ export default async function Home() {
           initialContent={entry?.content ?? ""}
           yesterday={yesterday}
           initialYesterdayContent={yesterdayEntry?.content ?? ""}
-          yesterdayAlreadyFilled={yesterdayEntry !== null}
         />
         <Link
           href="/entries"
           className="text-base font-medium text-black dark:text-zinc-50 hover:underline"
         >
           Show all EOD&apos;s
+        </Link>
+        <Link
+          href="/eow"
+          className="text-sm text-zinc-500 hover:text-black dark:hover:text-white"
+        >
+          Weekly summaries →
         </Link>
         <Link
           href="/board"

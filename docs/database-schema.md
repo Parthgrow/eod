@@ -127,13 +127,39 @@ per org (case-insensitive).
 
 ## End-of-day (EOD) entries
 
-Entries are authored per-user per-day, and surfaced org-wide.
+Entries are authored per-user per-day, and surfaced org-wide. Today's and
+yesterday's entries are freely editable (upsert); anything older is
+write-once.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
 | `eod:user:{userId}:entry:{date}` | json | `{ userId, authorEmail, orgId, date, content, createdAt, updatedAt }` | One person's EOD for one day |
 | `eod:user:{userId}:entry_dates` | zset | member `date`, score `YYYYMMDD` | Index of a user's own entries |
 | `org:{orgId}:eod_index` | zset | member `{date}#{userId}`, score `YYYYMMDD` | The org-wide feed (all members) |
+
+## End-of-week (EOW) entries
+
+Weekly rollups, one per user per ISO week (`YYYY-Www`, Mon–Sun UTC). Always an
+upsert — no write-once lock. `POST /api/eow` accepts two callers:
+
+- **Agent** (`x-api-key: AGENT_API_KEY` header) — `orgId`/`userId` from the
+  request body, `generatedBy: "agent"`. The intended long-term path once
+  summarization is automated.
+- **Session** (logged-in user, cookie auth) — `orgId`/`userId` from the
+  session, same trust model as `/api/eod`, `generatedBy: "manual"`. This is
+  the v1 stand-in: the `/eow` page lets a user write their own current- and
+  previous-week summary until the agent is wired up. The org-wide feed on
+  `/eow` (`EowList`) stays read-only regardless of origin.
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `eod:user:{userId}:eow:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy: "agent" \| "manual", createdAt, updatedAt }` | One person's EOW for one ISO week |
+| `eod:user:{userId}:eow_weeks` | zset | member `weekKey`, score `YYYYMMDD` (of `startDate`) | Index of a user's own EOW entries |
+| `org:{orgId}:eow_index` | zset | member `{weekKey}#{userId}`, score `YYYYMMDD` (of `startDate`) | The org-wide feed (all members) |
+
+`sourceDates` is the set of that user's EOD dates (from `entry_dates`) falling
+within the week — stamped by the agent write for traceability back to the
+underlying EODs.
 
 ---
 
@@ -144,6 +170,8 @@ Organization  ─ org:{orgId}
    ├─ members ──────< User           eod:user:{userId}   (.orgId → org)
    ├─ boards ───────< Ticket         org:{orgId}:board:{boardId}:ticket:{id}
    ├─ projects ─────< Project        org:{orgId}:project:{id}   (ticket.projectId →)
-   └─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
-                                     (authored per-user, indexed at the org)
+   ├─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
+   │                                 (authored per-user, indexed at the org)
+   └─ eow_index ────< EOW Entry      eod:user:{userId}:eow:{weekKey}
+                                     (agent-written, rolls up that week's EOD entries)
 ```

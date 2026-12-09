@@ -94,3 +94,17 @@ export function mcpTokenKey(sha256: string): string {
 export function userMcpTokensKey(userId: string): string {
   return `eod:user:${userId}:mcp_tokens`; // Hash — tokenId → { id, name, hint, hash, createdAt }
 }
+
+// End-of-week summaries — agent-generated rollups of a user's EODs.
+export function eowEntryKey(userId: string, weekKey: string): string {
+  return `eod:user:${userId}:eow:${weekKey}`;
+}
+
+export function eowIndexKey(userId: string): string {
+  return `eod:user:${userId}:eow_weeks`;
+}
+
+// Org-wide EOW feed — sorted set of `${weekKey}#${userId}` refs, scored by week.
+export function orgEowIndexKey(orgId: string): string {
+  return `org:${orgId}:eow_index`;
+}
