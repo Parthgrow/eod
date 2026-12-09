@@ -58,6 +58,16 @@ async function assignNumber(orgId: string, boardId: string, id: string): Promise
   return candidate;
 }
 
+// A ticket as callers see it: current shape, number + counters, and a status
+// that is always one of the board's columns. (A write racing a column removal
+// can leave a ticket in a column that no longer exists; it then shows in the
+// board's start column instead of disappearing, and moves on its next edit.)
+function present(stored: Ticket, board: Board, meta: Meta): Ticket {
+  const ticket = normalizeTicket(stored, board);
+  const status = isColumn(board, ticket.status) ? ticket.status : board.initialStatus;
+  return decorate(status === ticket.status ? ticket : { ...ticket, status }, meta);
+}
+
 function decorate(ticket: Ticket, meta: Meta): Ticket {
   const n = meta[`${ticket.id}:n`];
   return {
@@ -77,10 +87,7 @@ export async function listTickets(orgId: string, board: Board): Promise<Ticket[]
     loadMeta(orgId, board.id),
   ]);
 
-  const tickets = items
-    .filter((t): t is Ticket => t !== null)
-    .map((t) => normalizeTicket(t, board))
-    .sort((a, b) => a.createdAt - b.createdAt);
+  const tickets = items.filter((t): t is Ticket => t !== null).sort((a, b) => a.createdAt - b.createdAt);
 
   // Tickets that predate numbering get one now, oldest first, so numbers follow
   // creation order. This only writes to the meta hashes, never to a ticket.
@@ -88,7 +95,7 @@ export async function listTickets(orgId: string, board: Board): Promise<Ticket[]
     if (!meta[`${t.id}:n`]) meta[`${t.id}:n`] = await assignNumber(orgId, board.id, t.id);
   }
 
-  return tickets.map((t) => decorate(t, meta));
+  return tickets.map((t) => present(t, board, meta));
 }
 
 // One ticket with its number and counters, or null if it isn't on this board.
@@ -98,7 +105,7 @@ export async function getTicket(orgId: string, board: Board, id: string): Promis
 
   const meta = await loadMeta(orgId, board.id);
   if (!meta[`${id}:n`]) meta[`${id}:n`] = await assignNumber(orgId, board.id, id);
-  return decorate(normalizeTicket(ticket, board), meta);
+  return present(ticket, board, meta);
 }
 
 // Resolves a human ticket number (the 42 in SUP-42) to the ticket's id.
@@ -338,7 +345,10 @@ export async function updateTicket(
 
   const stored = await kv.get<Ticket>(boardTicketKey(orgId, board.id, id));
   if (!stored) return null;
-  const existing = normalizeTicket(stored, board); // writes always use the current shape
+  // Writes always use the current shape; a status left in a removed column is
+  // repaired to the start column, same as reads show it.
+  const normalized = normalizeTicket(stored, board);
+  const existing = isColumn(board, normalized.status) ? normalized : { ...normalized, status: board.initialStatus };
 
   const updated: Ticket = { ...existing, ...patch, updatedAt: Date.now() };
   for (const key of clear) delete updated[key];
@@ -368,6 +378,34 @@ export async function removeTicket(orgId: string, boardId: string, id: string): 
     number ? kv.hdel(ticketNumbersKey(orgId, boardId), String(number)) : Promise.resolve(0),
   ]);
   return true;
+}
+
+// Moves every ticket in column `from` to column `to` (used when a column is
+// removed; runs under the board lock). Reads in batches and writes in one
+// pipeline per batch, so even a large board finishes well inside the lock's
+// lifetime. Returns how many moved.
+export async function moveTicketsBetweenColumns(
+  orgId: string,
+  board: Board,
+  from: string,
+  to: string
+): Promise<number> {
+  const ids = (await kv.smembers<string[]>(boardTicketsIndexKey(orgId, board.id))).map(String);
+  let moved = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const keys = ids.slice(i, i + 100).map((id) => boardTicketKey(orgId, board.id, id));
+    const stored = await kv.mget<(Ticket | null)[]>(...keys);
+    const pipe = kv.pipeline();
+    let writes = 0;
+    stored.forEach((t, j) => {
+      if (!t || t.status !== from) return;
+      pipe.set(keys[j], { ...normalizeTicket(t, board), status: to, updatedAt: Date.now() });
+      writes++;
+    });
+    if (writes > 0) await pipe.exec();
+    moved += writes;
+  }
+  return moved;
 }
 
 // ---- conversation + payloads ------------------------------------------------

@@ -67,7 +67,7 @@ in, its own fields, and which side-panel features it has.
 |-----|------|-------|---------|
 | `org:{orgId}:boards` | zset | member `boardId`, score = tab position | The org's boards, in tab order |
 | `org:{orgId}:board:{boardId}:def` | json | `{ id, slug, title, prefix, prefixAliases?, columns: [{ id, label }], initialStatus, fields: FieldDef[], features: { conversation, payloads }, version, createdAt, createdBy?, updatedAt, archivedAt? }` | One board definition |
-| `org:{orgId}:boards_lock` | string (10s TTL) | random token | Held while a board change is saved, so two changes can't race (e.g. both take the same slug) |
+| `org:{orgId}:boards_lock` | string (60s TTL) | random token | Held while a board change is saved, so two changes can't race (e.g. both take the same slug) |
 
 **Ids never change; names do.** `boardId`, column ids, field ids and select
 option ids are set once and stored on tickets. Titles, slugs, prefixes and
@@ -89,6 +89,27 @@ the `create_board` MCP tool. The URL slug and ticket prefix are derived from the
 title and made unique unless given; slugs and prefixes (current and earlier)
 are unique per org. Creating the first board stores the org's original boards
 first, so they keep their tab positions.
+
+**Editing a board** (`/board/{slug}/settings`, `PATCH /api/boards/{slug}`, the
+`update_board` MCP tool) sends a list of operations (`BoardOp` in
+`lib/board-ops.ts`) plus the `version` the editor loaded; a stale version gets
+a 409 instead of overwriting someone else's change. Rules:
+- Renaming a board, column, field or select option only changes its label —
+  no ticket is rewritten.
+- Changing the prefix keeps the old one in `prefixAliases`; prefixes (current
+  and earlier) can't be reused by another board.
+- Removing a column requires a column to move its tickets to; the tickets are
+  moved first (batched), then the board is saved. A ticket whose status isn't
+  a column (e.g. written by someone mid-removal) shows in the board's start
+  column and is repaired on its next edit, so it can never disappear.
+- A new required field applies to new tickets; editing an older ticket doesn't
+  force it unless that field is being edited.
+- Fields are archived, not deleted (values stay on tickets; restore brings them
+  back). A field's type can't change — archive it and add a new one. Removing a
+  select option leaves tickets that had it showing no value.
+- Archiving a board hides it and its tickets (pages, API, MCP); nothing is
+  deleted, and `/boards` can restore it. The last active board can't be archived.
+- Tab order is the zset score; `/boards` (or `PUT /api/boards/order`) reorders.
 
 **Fields** (`FieldDef`): `{ id, label, type, required?, archivedAt? }` where
 `type` is `text`, `select` (`options: [{ id, label }]`), `tags` (multi-select;
@@ -150,6 +171,17 @@ field's `defaults` via `HSETNX` the first time it is read (the LOS board's
 is its lowercased, dashed name (`Rich Pay` → `rich-pay`), which keeps names
 unique per field. Limits: 50 tags per field, 10 per ticket per field, 30
 characters per name.
+
+**Moving a ticket to another board (not built yet; the model is ready for
+it).** Ticket ids are global, numbers are per board, and nothing outside the
+ticket's own keys refers to its board. A move would: rename the ticket's JSON,
+`:messages` and `:payloads` keys to the target board; move its `ticket_meta`
+entries; swap it between the two `:tickets` index sets; give it a number on the
+target board; map its status (a target column) and its `fields` (target field
+ids; values with no match kept under a `detachedFields` key); and record
+`ticketId → boardId` in an org-level hash (`org:{orgId}:ticket_boards`) that
+`SUP-42`-style lookups check after resolving the old board's
+`ticket_numbers`, so old ids keep working.
 
 **Conversation and payloads** are per-board features (`features` on the board;
 Support has both, API integrations has payloads only) shown in the ticket side

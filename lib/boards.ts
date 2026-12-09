@@ -110,8 +110,11 @@ export function suggestPrefix(title: string): string {
   return (words[0] ?? "TK").slice(0, 3).padEnd(2, "X");
 }
 
+// Slugs that would collide with fixed routes (/api/boards/order, /boards/new).
+export const RESERVED_SLUGS: ReadonlySet<string> = new Set(["order", "new", "settings"]);
+
 export function isValidSlug(slug: string): boolean {
-  return slug.length > 0 && slug.length <= 40 && SLUG_RE.test(slug);
+  return slug.length > 0 && slug.length <= 40 && SLUG_RE.test(slug) && !RESERVED_SLUGS.has(slug);
 }
 
 export function isValidPrefix(prefix: string): boolean {
@@ -135,7 +138,7 @@ export function validateBoard(board: Board): string | null {
   const title = board.title.trim();
   if (!title) return "Board title is required.";
   if (title.length > MAX_BOARD_TITLE) return `Board titles can be at most ${MAX_BOARD_TITLE} characters.`;
-  if (!isValidSlug(board.slug)) return "The URL name can only use lowercase letters, numbers and dashes.";
+  if (!isValidSlug(board.slug)) return "The URL name can only use lowercase letters, numbers and dashes (and can't be order, new or settings).";
   if (!isValidPrefix(board.prefix)) return "The ticket prefix must be 2–6 capital letters, e.g. SUP.";
 
   if (board.columns.length === 0) return "A board needs at least one column.";
