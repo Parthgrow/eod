@@ -45,6 +45,10 @@ export function boardDefKey(orgId: string, boardId: string): string {
   return `org:${orgId}:board:${boardId}:def`; // json — Board (lib/boards.ts)
 }
 
+export function boardsLockKey(orgId: string): string {
+  return `org:${orgId}:boards_lock`; // string, short TTL — held while a board change is saved
+}
+
 // Boards & tickets — a board's tickets are scoped to an organization.
 export function boardTicketsIndexKey(orgId: string, boardId: string): string {
   return `org:${orgId}:board:${boardId}:tickets`;

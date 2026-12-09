@@ -26,13 +26,15 @@ Boards are data, stored per workspace (`lib/boards.ts` is the model, `lib/boards
 
 A workspace that hasn't created or edited a board yet sees the original four from `lib/board-templates.ts`: **API integrations** (`/board/api`), **Support** (`/board/support`), **General** (`/board/general`) and **LOS & CRM** (`/board/los`). Personal (solo) workspaces see General plus any of the others they already have tickets on.
 
+Add a board with **+ New board** next to the tabs (`/boards/new`): pick a template (Kanban, Support desk, Pipeline, Tagged, Blank), and the URL and ticket prefix are suggested from the name. Who may manage boards is decided in `lib/permissions.ts` (today every member; the org's first member is its admin).
+
 **LOS & CRM** tracks work on the LOS instances that share one codebase. Each card can be tagged with one or more LOS (a tags field). The defaults are `Richpay`, `Richman` and `Kuberloan`; add more with **+ New** in any tag picker. Filter the board by one or more LOS with the chips above the columns.
 
 ## MCP server (connect Claude)
 
 The app ships an [MCP](https://modelcontextprotocol.io) server so Claude (Claude Code, claude.ai, and the desktop and mobile apps) can read and change your workspace's data with tools:
 
-`whoami`, `get_stats`, `list_boards`, `list_tickets`, `get_ticket`, `create_ticket`, `update_ticket`, `delete_ticket`, `add_ticket_message`, `add_ticket_payload`, `list_tags`, `create_tag`, `list_projects`, `create_project`, `list_members`, `get_eod`, `list_eod_entries`, `save_eod`.
+`whoami`, `get_stats`, `list_boards`, `create_board`, `list_tickets`, `get_ticket`, `create_ticket`, `update_ticket`, `delete_ticket`, `add_ticket_message`, `add_ticket_payload`, `list_tags`, `create_tag`, `list_projects`, `create_project`, `list_members`, `get_eod`, `list_eod_entries`, `save_eod`.
 
 The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, EOD days older than yesterday are write-once). Everything is scoped to the token owner's workspace; the workspace is read from the user record, never from tool input.
 

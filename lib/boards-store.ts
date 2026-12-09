@@ -1,8 +1,9 @@
 import "server-only";
 import { cache } from "react";
 import { kv } from "@vercel/kv";
-import { boardDefKey, boardTicketsIndexKey, orgBoardsKey } from "@/lib/kv-keys";
-import { matchesPrefix, type Board } from "@/lib/boards";
+import { boardDefKey, boardsLockKey, boardTicketsIndexKey, orgBoardsKey } from "@/lib/kv-keys";
+import { matchesPrefix, newId, type Board } from "@/lib/boards";
+import { planNewBoard, type NewBoardInput, type OpError } from "@/lib/board-ops";
 import { LEGACY_BOARDS, legacyBoardsFor } from "@/lib/board-templates";
 import { getOrg } from "@/lib/org-store";
 
@@ -12,7 +13,7 @@ import { getOrg } from "@/lib/org-store";
 // Stored vs. original: an org that has never created or edited a board has no
 // stored boards yet. It reads the original four (lib/board-templates.ts) —
 // computed, never written — so this code works before any migration has run.
-// The first board create / edit stores them (see storeOriginalBoards).
+// The first board create / edit stores them (see ensureStoredBoards).
 
 async function loadBoards(orgId: string): Promise<Board[]> {
   const ids = await kv.zrange<string[]>(orgBoardsKey(orgId), 0, -1);
@@ -56,4 +57,65 @@ export async function getBoardById(orgId: string, id: string): Promise<Board | u
 // By ticket prefix (the SUP in SUP-42), current or earlier.
 export async function getBoardByPrefix(orgId: string, prefix: string): Promise<Board | undefined> {
   return (await listAllBoards(orgId)).find((b) => matchesPrefix(b, prefix));
+}
+
+// ---- writes ---------------------------------------------------------------------
+// Board changes run one at a time per org (a short KV lock), so two people
+// can't both take the same slug or prefix, or overwrite each other's edit.
+
+const LOCK_TTL_MS = 10_000;
+
+async function withBoardsLock<T>(orgId: string, fn: () => Promise<T>): Promise<T | OpError> {
+  const key = boardsLockKey(orgId);
+  const token = crypto.randomUUID();
+  const got = await kv.set(key, token, { nx: true, px: LOCK_TTL_MS });
+  if (got !== "OK") {
+    return { error: "Someone else is changing the boards right now. Try again in a moment.", status: 409 };
+  }
+  try {
+    return await fn();
+  } finally {
+    if ((await kv.get<string>(key)) === token) await kv.del(key);
+  }
+}
+
+// Stores the org's original boards if it has none stored yet, and returns every
+// board (uncached: this runs inside a write). Idempotent and race-safe: each
+// write is NX, so running it twice — or from the migration script — is harmless.
+export async function ensureStoredBoards(orgId: string): Promise<Board[]> {
+  const ids = await kv.zrange<string[]>(orgBoardsKey(orgId), 0, -1);
+  if (ids.length > 0) return loadBoards(orgId);
+
+  const now = Date.now();
+  const originals = await originalBoards(orgId);
+  await Promise.all(
+    originals.map((b) => kv.set(boardDefKey(orgId, b.id), { ...b, createdAt: now, updatedAt: now }, { nx: true }))
+  );
+  if (originals.length > 0) {
+    const [first, ...rest] = originals.map((b, i) => ({ score: i, member: b.id }));
+    await kv.zadd(orgBoardsKey(orgId), { nx: true }, first, ...rest);
+  }
+  return loadBoards(orgId);
+}
+
+async function nextPosition(orgId: string): Promise<number> {
+  const last = await kv.zrange<(string | number)[]>(orgBoardsKey(orgId), -1, -1, { withScores: true });
+  return last.length === 2 ? Number(last[1]) + 1 : 0;
+}
+
+// Creates a board from a template (see planNewBoard for the rules).
+export async function createBoard(orgId: string, input: NewBoardInput, actorId: string): Promise<Board | OpError> {
+  return withBoardsLock(orgId, async () => {
+    const existing = await ensureStoredBoards(orgId);
+    const board = planNewBoard(existing, input, {
+      id: newId("b", existing.map((b) => b.id)),
+      now: Date.now(),
+      actorId,
+    });
+    if ("error" in board) return board;
+
+    await kv.set(boardDefKey(orgId, board.id), board);
+    await kv.zadd(orgBoardsKey(orgId), { score: await nextPosition(orgId), member: board.id });
+    return board;
+  });
 }

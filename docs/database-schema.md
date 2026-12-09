@@ -47,8 +47,15 @@ or `personal:{userId}` for public-domain / solo users.
 |-----|------|-------|---------|
 | `org:{orgId}` | hash | `{ id, kind, domain, name, createdAt, createdBy }` | The workspace; `kind` = `team` \| `personal` |
 | `org:{orgId}:members` | set | `userId…` | Index: org → its users |
-| `org:{orgId}:member:{userId}` | hash | `{ userId, orgId, role, joinedAt }` | Membership "row"; `role` = `member` |
+| `org:{orgId}:member:{userId}` | hash | `{ userId, orgId, role, joinedAt }` | Membership "row"; `role` = `admin` \| `member` |
 | `eod:user:{userId}:orgs` | set | `orgId…` | Index: user → their orgs (many-to-many seam) |
+
+**Roles.** The member who creates an org is its `admin`; everyone else joins
+as `member`. Rows written before roles existed read as `member` (the migration
+makes each org's creator its admin). What each role may do lives in one table,
+`lib/permissions.ts`; today both roles may create, edit, archive and reorder
+boards. The role is read from this row on each check (not from the session
+cookie), so a change applies immediately.
 
 ## Boards
 
@@ -60,6 +67,7 @@ in, its own fields, and which side-panel features it has.
 |-----|------|-------|---------|
 | `org:{orgId}:boards` | zset | member `boardId`, score = tab position | The org's boards, in tab order |
 | `org:{orgId}:board:{boardId}:def` | json | `{ id, slug, title, prefix, prefixAliases?, columns: [{ id, label }], initialStatus, fields: FieldDef[], features: { conversation, payloads }, version, createdAt, createdBy?, updatedAt, archivedAt? }` | One board definition |
+| `org:{orgId}:boards_lock` | string (10s TTL) | random token | Held while a board change is saved, so two changes can't race (e.g. both take the same slug) |
 
 **Ids never change; names do.** `boardId`, column ids, field ids and select
 option ids are set once and stored on tickets. Titles, slugs, prefixes and
@@ -74,6 +82,13 @@ nothing is written — so the code works before any migration has run:
 - a **team** org (or one with no org record) gets all four, as before;
 - a **personal** org gets General, plus any original board it already has
   tickets on.
+
+**New boards** start from a template in `lib/board-templates.ts` (Kanban,
+Support desk, Pipeline, Tagged, Blank) via `/boards/new`, `POST /api/boards` or
+the `create_board` MCP tool. The URL slug and ticket prefix are derived from the
+title and made unique unless given; slugs and prefixes (current and earlier)
+are unique per org. Creating the first board stores the org's original boards
+first, so they keep their tab positions.
 
 **Fields** (`FieldDef`): `{ id, label, type, required?, archivedAt? }` where
 `type` is `text`, `select` (`options: [{ id, label }]`), `tags` (multi-select;
@@ -191,6 +206,20 @@ within the week — stamped by the agent write for traceability back to the
 underlying EODs.
 
 ---
+
+## Migrations
+
+`scripts/migrate-boards.ts` (one-off, idempotent; **dry run by default**):
+
+```
+npx tsx --conditions=react-server --env-file=.env scripts/migrate-boards.ts          # dry run
+npx tsx --conditions=react-server --env-file=.env scripts/migrate-boards.ts --apply  # write
+```
+
+Per org it stores the boards the org currently sees, makes the org's creator
+its admin if it has none, and rewrites old-shape tickets into `fields`. The app
+does not depend on it (reads handle both shapes), so it can run any time after
+deploying. Old keys are never deleted.
 
 ## Relationships
 

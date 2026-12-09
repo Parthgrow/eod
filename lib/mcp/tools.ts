@@ -3,7 +3,9 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { activeFields, PRIORITIES, tagFields, ticketLabel, type Board, type FieldDef } from "@/lib/boards";
-import { getBoardByPrefix, getBoardBySlug, listBoards } from "@/lib/boards-store";
+import { createBoard, getBoardByPrefix, getBoardBySlug, listBoards } from "@/lib/boards-store";
+import { BOARD_TEMPLATES } from "@/lib/board-templates";
+import { can } from "@/lib/authz";
 import {
   ENTRIES_PAGE_SIZE,
   getEntriesPage,
@@ -40,10 +42,10 @@ import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type Tag
 // Boards differ per workspace, so nothing here hard-codes a board: tools look
 // boards up in the caller's org and agents learn them from list_boards.
 
-export const MCP_SERVER_INFO = { name: "eod", version: "1.1.0" } as const;
+export const MCP_SERVER_INFO = { name: "eod", version: "1.2.0" } as const;
 
 export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspace.
-- Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields.
+- Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template.
 - Besides title, description, status, priority (p1/p2/p3) and assignee, a ticket has its board's own fields. Pass them in \`fields\`, keyed by field id or label (see list_boards).
 - Tags fields (e.g. "LOS" on the los board) take a list of tag names; call list_tags for the names.
 - Tickets are referenced by their human id (e.g. SUP-42); a raw ticket uuid also works if you pass its board.
@@ -364,6 +366,30 @@ export function registerTools(server: McpServer, userId: string): void {
       annotations: READ,
     },
     handler(userId, "list_boards", async (_args: unknown, me) => ok((await listBoards(me.orgId)).map(presentBoard)))
+  );
+
+  server.registerTool(
+    "create_board",
+    {
+      title: "Create board",
+      description: `Creates a new ticket board in the workspace from a template. Templates: ${BOARD_TEMPLATES.map((t) => `"${t.id}" (${t.description})`).join("; ")}. The URL slug and ticket prefix are derived from the title unless given. Returns the board as list_boards shows it.`,
+      inputSchema: {
+        title: z.string().min(1).max(40).describe("Board name, e.g. Hiring."),
+        template: z
+          .enum(BOARD_TEMPLATES.map((t) => t.id) as [string, ...string[]])
+          .optional()
+          .describe('Template to start from. Default "kanban".'),
+        slug: z.string().optional().describe("URL name (lowercase letters, numbers, dashes). Must be unused."),
+        prefix: z.string().optional().describe("Ticket id prefix, 2–6 capital letters (e.g. HIR -> HIR-1). Must be unused."),
+      },
+      annotations: WRITE,
+    },
+    handler(userId, "create_board", async (args, me) => {
+      if (!(await can(me, "board.create"))) throw new ToolError("You don't have permission to create boards.");
+      const result = await createBoard(me.orgId, args, me.userId);
+      if ("error" in result) throw new ToolError(result.error);
+      return ok(presentBoard(result));
+    })
   );
 
   // -- tickets --

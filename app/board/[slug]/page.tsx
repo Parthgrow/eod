@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { verifySession } from "@/lib/dal";
+import { roleOf } from "@/lib/authz";
+import { boardPermissions } from "@/lib/permissions";
 import { getBoardBySlug, listBoards } from "@/lib/boards-store";
 import { listTickets } from "@/lib/tickets-store";
 import { toClientTicket } from "@/lib/tickets";
@@ -25,7 +27,12 @@ export default async function BoardPage({
   const openMatch = /^[A-Za-z]+-(\d+)$/.exec(ticketParam ?? "");
   const initialOpenNumber = openMatch ? Number(openMatch[1]) : undefined;
 
-  const [board, boards] = await Promise.all([getBoardBySlug(session.orgId, slug), listBoards(session.orgId)]);
+  const [board, boards, role] = await Promise.all([
+    getBoardBySlug(session.orgId, slug),
+    listBoards(session.orgId),
+    roleOf(session),
+  ]);
+  const permissions = boardPermissions(role);
   if (!board || board.archivedAt) notFound();
 
   const [tickets, members, projects, tags] = await Promise.all([
@@ -39,7 +46,7 @@ export default async function BoardPage({
     <div className="flex flex-col flex-1 bg-zinc-50 font-sans dark:bg-black min-h-screen">
       <main className="flex flex-1 w-full max-w-6xl mx-auto flex-col gap-6 py-12 px-6">
         <div className="w-full flex items-center justify-between gap-4">
-          <BoardTabs boards={boards} activeSlug={board.slug} />
+          <BoardTabs boards={boards} activeSlug={board.slug} canCreate={permissions.canCreate} />
           <Link href="/" className="text-sm text-zinc-500 hover:text-black dark:hover:text-white">
             Back
           </Link>

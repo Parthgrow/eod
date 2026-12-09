@@ -106,3 +106,101 @@ export function legacyBoardsFor(
 export function cloneBoard(board: Board): Board {
   return structuredClone(board) as Board;
 }
+
+// ---- templates for new boards -------------------------------------------------
+
+export type BoardTemplateId = "kanban" | "support" | "pipeline" | "tagged" | "blank";
+
+// The parts of a board a template decides; title, slug and prefix come from the
+// person creating it. Ids only need to be unique within the board.
+export type BoardShape = Pick<Board, "columns" | "initialStatus" | "fields" | "features">;
+
+export type BoardTemplate = { id: BoardTemplateId; name: string; description: string; shape: BoardShape };
+
+export const BOARD_TEMPLATES: readonly BoardTemplate[] = [
+  {
+    id: "kanban",
+    name: "Kanban",
+    description: "To do, In progress, Done. A plain task board.",
+    shape: {
+      columns: [
+        { id: "todo", label: "To do" },
+        { id: "in_progress", label: "In progress" },
+        { id: "done", label: "Done" },
+      ],
+      initialStatus: "todo",
+      fields: [],
+      features: { conversation: false, payloads: false },
+    },
+  },
+  {
+    id: "support",
+    name: "Support desk",
+    description: "Requests from customers, with a conversation and API payloads on each ticket.",
+    shape: {
+      columns: [
+        { id: "open", label: "Open" },
+        { id: "in_progress", label: "In progress" },
+        { id: "waiting", label: "Waiting" },
+        { id: "resolved", label: "Resolved" },
+        { id: "closed", label: "Closed" },
+      ],
+      initialStatus: "open",
+      fields: [{ id: "f_customer", label: "Customer", type: "text" }],
+      features: { conversation: true, payloads: true },
+    },
+  },
+  {
+    id: "pipeline",
+    name: "Pipeline",
+    description: "Stages from backlog to live, with an owner and an external partner per ticket.",
+    shape: {
+      columns: [
+        { id: "backlog", label: "Backlog" },
+        { id: "in_progress", label: "In progress" },
+        { id: "testing", label: "Testing" },
+        { id: "live", label: "Live" },
+      ],
+      initialStatus: "backlog",
+      fields: [
+        { id: "f_partner", label: "Partner", type: "text" },
+        { id: "f_owner", label: "Owner", type: "member" },
+      ],
+      features: { conversation: false, payloads: true },
+    },
+  },
+  {
+    id: "tagged",
+    name: "Tagged",
+    description: "A task board where each ticket can carry several tags (like the LOS board).",
+    shape: {
+      columns: [
+        { id: "todo", label: "To do" },
+        { id: "in_progress", label: "In progress" },
+        { id: "testing", label: "Testing" },
+        { id: "done", label: "Done" },
+      ],
+      initialStatus: "todo",
+      fields: [{ id: "f_tags", label: "Tags", type: "tags" }],
+      features: { conversation: false, payloads: false },
+    },
+  },
+  {
+    id: "blank",
+    name: "Blank",
+    description: "Two columns, no extra fields. Shape it yourself.",
+    shape: {
+      columns: [
+        { id: "todo", label: "To do" },
+        { id: "done", label: "Done" },
+      ],
+      initialStatus: "todo",
+      fields: [],
+      features: { conversation: false, payloads: false },
+    },
+  },
+];
+
+export function getTemplate(id: string): BoardTemplate | undefined {
+  return BOARD_TEMPLATES.find((t) => t.id === id);
+}

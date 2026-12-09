@@ -3,9 +3,16 @@
 
 export type OrgKind = "team" | "personal";
 
-// Only "member" today. A seam for future roles (e.g. "admin", "viewer") — the
-// column exists so adding roles later needs no migration.
-export type MemberRole = "member";
+// A member's role in their org. The first member of an org is its "admin".
+// Today both roles can do everything; what each role may do is decided in one
+// place, lib/permissions.ts, so tightening it later is a one-line change.
+export type MemberRole = "member" | "admin";
+
+export const MEMBER_ROLES: readonly MemberRole[] = ["member", "admin"];
+
+export function isMemberRole(value: unknown): value is MemberRole {
+  return typeof value === "string" && (MEMBER_ROLES as readonly string[]).includes(value);
+}
 
 export type Organization = {
   id: string; // team: the domain; personal: `personal:{userId}`
