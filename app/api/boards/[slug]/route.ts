@@ -42,7 +42,7 @@ export async function PATCH(request: Request, { params }: Params) {
   }
 
   const version = typeof body.version === "number" ? body.version : undefined;
-  const result = await updateBoard(session.orgId, board.id, ops, version);
+  const result = await updateBoard(session.orgId, board.id, ops, version, { userId: session.userId });
   if ("error" in result) return storeError(result);
   return Response.json({ board: result });
 }

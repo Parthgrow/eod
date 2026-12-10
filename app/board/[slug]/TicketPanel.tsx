@@ -5,8 +5,9 @@ import { activeFields, PRIORITIES, ticketLabel, type Board as BoardDef } from "@
 import type { FieldValue, Ticket, TicketMessage, TicketPayload } from "@/lib/tickets";
 import type { TicketEdits } from "@/app/board/[slug]/Board";
 import { FieldInput, localPart, sameValue, toInputValue, type FieldContext } from "@/app/board/[slug]/fields";
+import HistoryTab from "@/app/board/[slug]/HistoryTab";
 
-type Tab = "conversation" | "payload";
+type Tab = "conversation" | "payload" | "history";
 type Counts = { messageCount?: number; payloadCount?: number };
 type Edits = TicketEdits;
 
@@ -107,18 +108,19 @@ export default function TicketPanel({
     setSaveState("idle");
   }
 
-  const tabs: { id: Tab; label: string; count: number }[] = [];
+  const tabs: { id: Tab; label: string; count?: number }[] = [];
   if (board.features.conversation) {
     tabs.push({ id: "conversation", label: "Conversation", count: ticket.messageCount ?? 0 });
   }
   if (board.features.payloads) {
     tabs.push({ id: "payload", label: "Payload", count: ticket.payloadCount ?? 0 });
   }
+  tabs.push({ id: "history", label: "History" });
   const [tab, setTab] = useState<Tab | null>(tabs[0]?.id ?? null);
 
   const [messages, setMessages] = useState<TicketMessage[]>([]);
   const [payloads, setPayloads] = useState<TicketPayload[]>([]);
-  const [loading, setLoading] = useState(tabs.length > 0);
+  const [loading, setLoading] = useState(board.features.conversation || board.features.payloads);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -343,13 +345,14 @@ export default function TicketPanel({
                       : "bg-white text-zinc-600 border-zinc-200 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800")
                   }
                 >
-                  {t.label} ({t.count})
+                  {t.label}
+                  {t.count !== undefined && ` (${t.count})`}
                 </button>
               ))}
             </div>
 
-            {loading && <p className="text-sm text-zinc-500">Loading...</p>}
-            {loadError && <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
+            {tab !== "history" && loading && <p className="text-sm text-zinc-500">Loading...</p>}
+            {tab !== "history" && loadError && <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>}
 
             {!loading && !loadError && tab === "conversation" && (
               <ConversationTab
@@ -366,6 +369,15 @@ export default function TicketPanel({
                 payloads={payloads}
                 setPayloads={setPayloads}
                 onCount={(payloadCount) => onCounts(ticket.id, { payloadCount })}
+              />
+            )}
+            {tab === "history" && (
+              <HistoryTab
+                endpoint={endpoint}
+                board={board}
+                ctx={ctx}
+                // Refetch whenever the ticket changes (status, edits, new messages / payloads).
+                version={`${ticket.updatedAt}:${ticket.status}:${ticket.messageCount ?? 0}:${ticket.payloadCount ?? 0}`}
               />
             )}
           </section>

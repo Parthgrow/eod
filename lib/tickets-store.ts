@@ -14,6 +14,9 @@ import {
 import { activeFields, isColumn, PRIORITIES, type Board, type FieldDef } from "@/lib/boards";
 import { findOrCreateProjectByName } from "@/lib/projects-store";
 import { resolveTagIds } from "@/lib/tags-store";
+import { recordEvent, recordEvents, listTicketHistory } from "@/lib/events/log";
+import { columnLabel, ticketRef, ticketUpdateEvents } from "@/lib/events/diff";
+import type { Actor, DomainEvent } from "@/lib/events/types";
 import {
   normalizeTicket,
   type FieldValue,
@@ -42,6 +45,17 @@ type Meta = Record<string, number>;
 
 async function loadMeta(orgId: string, boardId: string): Promise<Meta> {
   return (await kv.hgetall<Meta>(ticketMetaKey(orgId, boardId))) ?? {};
+}
+
+// ticketId -> number (the 42 in SUP-42) for every numbered ticket on a board,
+// in one read. Deleted tickets are gone from it.
+export async function ticketNumbers(orgId: string, boardId: string): Promise<Map<string, number>> {
+  const meta = await loadMeta(orgId, boardId);
+  const out = new Map<string, number>();
+  for (const [key, value] of Object.entries(meta)) {
+    if (key.endsWith(":n")) out.set(key.slice(0, -2), Number(value));
+  }
+  return out;
 }
 
 // Idempotent + race-safe: the first writer of `{id}:n` wins, a loser adopts it.
@@ -237,8 +251,9 @@ export async function createTicket(
   orgId: string,
   board: Board,
   input: Record<string, unknown>,
-  createdBy: string
+  actor: Actor
 ): Promise<Ticket | StoreError> {
+  const createdBy = actor.userId;
   const title = typeof input.title === "string" ? input.title.trim() : "";
   if (!title) return { error: "Title is required." };
 
@@ -272,6 +287,14 @@ export async function createTicket(
   ]);
 
   const number = await assignNumber(orgId, board.id, ticket.id);
+  await recordEvent(orgId, actor, {
+    type: "ticket.created",
+    ticket: ticketRef(ticket),
+    status: ticket.status,
+    statusLabel: columnLabel(board, ticket.status),
+    ...(ticket.priority ? { priority: ticket.priority } : {}),
+    ...(ticket.assigneeId ? { assigneeId: ticket.assigneeId } : {}),
+  });
   return { ...ticket, number, messageCount: 0, payloadCount: 0 };
 }
 
@@ -292,7 +315,7 @@ export async function updateTicket(
   board: Board,
   id: string,
   edits: TicketEdits,
-  actorId: string
+  actor: Actor
 ): Promise<Ticket | null | StoreError> {
   const patch: Partial<Ticket> = {};
   const clear: ("description" | "priority" | "assigneeId")[] = [];
@@ -333,7 +356,7 @@ export async function updateTicket(
   let fieldChanges: FieldChanges = { set: {}, clear: [] };
   if (edits.fields !== undefined) {
     if (!isRecord(edits.fields)) return { error: "Fields must be an object of field id to value." };
-    const changes = await collectFields(orgId, board, edits.fields, "update", actorId);
+    const changes = await collectFields(orgId, board, edits.fields, "update", actor.userId);
     if ("error" in changes) return changes;
     fieldChanges = changes;
   }
@@ -359,10 +382,11 @@ export async function updateTicket(
   else delete updated.fields;
 
   await kv.set(boardTicketKey(orgId, board.id, id), updated);
+  await recordEvents(orgId, actor, ticketUpdateEvents(existing, updated, board));
   return updated;
 }
 
-export async function removeTicket(orgId: string, boardId: string, id: string): Promise<boolean> {
+export async function removeTicket(orgId: string, boardId: string, id: string, actor: Actor): Promise<boolean> {
   const existing = await kv.get<Ticket>(boardTicketKey(orgId, boardId, id));
   if (!existing) return false;
 
@@ -377,6 +401,7 @@ export async function removeTicket(orgId: string, boardId: string, id: string): 
     kv.hdel(metaKey, `${id}:n`, `${id}:m`, `${id}:p`),
     number ? kv.hdel(ticketNumbersKey(orgId, boardId), String(number)) : Promise.resolve(0),
   ]);
+  await recordEvent(orgId, actor, { type: "ticket.deleted", ticket: ticketRef(existing) });
   return true;
 }
 
@@ -388,10 +413,12 @@ export async function moveTicketsBetweenColumns(
   orgId: string,
   board: Board,
   from: string,
-  to: string
+  to: string,
+  actor: Actor
 ): Promise<number> {
   const ids = (await kv.smembers<string[]>(boardTicketsIndexKey(orgId, board.id))).map(String);
   let moved = 0;
+  const events: Parameters<typeof recordEvents>[2] = [];
   for (let i = 0; i < ids.length; i += 100) {
     const keys = ids.slice(i, i + 100).map((id) => boardTicketKey(orgId, board.id, id));
     const stored = await kv.mget<(Ticket | null)[]>(...keys);
@@ -400,17 +427,27 @@ export async function moveTicketsBetweenColumns(
     stored.forEach((t, j) => {
       if (!t || t.status !== from) return;
       pipe.set(keys[j], { ...normalizeTicket(t, board), status: to, updatedAt: Date.now() });
+      events.push({
+        type: "ticket.status_changed",
+        ticket: ticketRef(t),
+        from,
+        to,
+        fromLabel: columnLabel(board, from),
+        toLabel: columnLabel(board, to),
+        cause: "column_removed",
+      });
       writes++;
     });
     if (writes > 0) await pipe.exec();
     moved += writes;
   }
+  await recordEvents(orgId, actor, events);
   return moved;
 }
 
 // ---- conversation + payloads ------------------------------------------------
 
-async function ticketExists(orgId: string, boardId: string, id: string): Promise<boolean> {
+export async function ticketExists(orgId: string, boardId: string, id: string): Promise<boolean> {
   return (await kv.exists(boardTicketKey(orgId, boardId, id))) === 1;
 }
 
@@ -423,25 +460,27 @@ export async function getTicketDetail(
   orgId: string,
   board: Board,
   id: string
-): Promise<{ messages: TicketMessage[]; payloads: TicketPayload[] } | null> {
+): Promise<{ messages: TicketMessage[]; payloads: TicketPayload[]; history: DomainEvent[] } | null> {
   if (!(await ticketExists(orgId, board.id, id))) return null;
 
-  const [messages, payloads] = await Promise.all([
+  const [messages, payloads, history] = await Promise.all([
     board.features.conversation
       ? kv.hgetall<Record<string, TicketMessage>>(ticketMessagesKey(orgId, board.id, id))
       : null,
     board.features.payloads
       ? kv.hgetall<Record<string, TicketPayload>>(ticketPayloadsKey(orgId, board.id, id))
       : null,
+    listTicketHistory(orgId, id),
   ]);
 
   return {
     messages: Object.values(messages ?? {}).sort(byCreatedAt),
     payloads: Object.values(payloads ?? {}).sort(byCreatedAt),
+    history,
   };
 }
 
-type Author = { userId: string; email: string };
+type Author = { userId: string; email: string; via?: Actor["via"] };
 
 function cleanMessageBody(raw: unknown): string | StoreError {
   const body = typeof raw === "string" ? raw.trim() : "";
@@ -465,7 +504,8 @@ export async function addMessage(
   const body = cleanMessageBody(input.body);
   if (typeof body !== "string") return body;
 
-  if (!(await ticketExists(orgId, board.id, ticketId))) return null;
+  const ticket = await kv.get<Ticket>(boardTicketKey(orgId, board.id, ticketId));
+  if (!ticket) return null;
 
   const key = ticketMessagesKey(orgId, board.id, ticketId);
   if ((await kv.hlen(key)) >= MAX_MESSAGES_PER_TICKET) {
@@ -483,6 +523,7 @@ export async function addMessage(
   };
   await kv.hset(key, { [message.id]: message });
   const count = await kv.hincrby(ticketMetaKey(orgId, board.id), `${ticketId}:m`, 1);
+  await recordEvent(orgId, author, { type: "ticket.message_added", ticket: ticketRef(ticket), kind: message.kind });
   return { message, count };
 }
 
@@ -576,14 +617,15 @@ export async function addPayload(
   board: Board,
   ticketId: string,
   input: { request?: unknown; response?: unknown },
-  createdBy: string
+  actor: Actor
 ): Promise<{ payload: TicketPayload; count: number } | null | StoreError> {
   if (!board.features.payloads) return { error: "Payloads aren't enabled on this board." };
 
   const cleaned = cleanPayload(input);
   if ("error" in cleaned) return cleaned;
 
-  if (!(await ticketExists(orgId, board.id, ticketId))) return null;
+  const ticket = await kv.get<Ticket>(boardTicketKey(orgId, board.id, ticketId));
+  if (!ticket) return null;
 
   const key = ticketPayloadsKey(orgId, board.id, ticketId);
   if ((await kv.hlen(key)) >= MAX_PAYLOADS_PER_TICKET) {
@@ -594,11 +636,12 @@ export async function addPayload(
     id: crypto.randomUUID(),
     ticketId,
     ...cleaned,
-    createdBy,
+    createdBy: actor.userId,
     createdAt: Date.now(),
   };
   await kv.hset(key, { [payload.id]: payload });
   const count = await kv.hincrby(ticketMetaKey(orgId, board.id), `${ticketId}:p`, 1);
+  await recordEvent(orgId, actor, { type: "ticket.payload_added", ticket: ticketRef(ticket) });
   return { payload, count };
 }
 

@@ -30,7 +30,7 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return Response.json({ error: "Invalid request body." }, { status: 400 });
 
-  const result = await createBoard(session.orgId, body, session.userId);
+  const result = await createBoard(session.orgId, body, { userId: session.userId });
   if ("error" in result) return storeError(result);
   return Response.json({ board: result }, { status: 201 });
 }

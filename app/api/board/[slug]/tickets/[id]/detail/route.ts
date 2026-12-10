@@ -16,5 +16,6 @@ export async function GET(_request: Request, { params }: Params) {
   return Response.json({
     messages: detail.messages,
     payloads: detail.payloads.map(toClientPayload),
+    history: detail.history,
   });
 }

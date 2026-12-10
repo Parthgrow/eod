@@ -31,7 +31,7 @@ export async function PATCH(request: Request, { params }: Params) {
     edits.fields = { [firstTags.id]: body.tags };
   }
 
-  const result = await updateTicket(ctx.session.orgId, ctx.board, id, edits, ctx.session.userId);
+  const result = await updateTicket(ctx.session.orgId, ctx.board, id, edits, { userId: ctx.session.userId });
   if (result === null) return notFound("Ticket");
   if ("error" in result) return storeError(result);
   return Response.json({ ticket: toClientTicket(result) });
@@ -42,7 +42,7 @@ export async function DELETE(_request: Request, { params }: Params) {
   const ctx = await boardContext(slug);
   if (ctx instanceof Response) return ctx;
 
-  const removed = await removeTicket(ctx.session.orgId, ctx.board.id, id);
+  const removed = await removeTicket(ctx.session.orgId, ctx.board.id, id, { userId: ctx.session.userId });
   if (!removed) return notFound("Ticket");
   return Response.json({ ok: true });
 }

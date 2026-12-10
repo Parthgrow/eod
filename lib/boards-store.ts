@@ -15,6 +15,8 @@ import {
 import { moveTicketsBetweenColumns } from "@/lib/tickets-store";
 import { LEGACY_BOARDS, legacyBoardsFor } from "@/lib/board-templates";
 import { getOrg } from "@/lib/org-store";
+import { recordEvent } from "@/lib/events/log";
+import type { Actor } from "@/lib/events/types";
 
 // Each org's boards. Every function takes the caller's orgId (only ever from
 // their session / user record), so nobody can reach another org's boards.
@@ -120,24 +122,25 @@ async function nextPosition(orgId: string): Promise<number> {
 }
 
 // Creates a board from a template (see planNewBoard for the rules).
-export async function createBoard(orgId: string, input: NewBoardInput, actorId: string): Promise<Board | OpError> {
+export async function createBoard(orgId: string, input: NewBoardInput, actor: Actor): Promise<Board | OpError> {
   return withBoardsLock(orgId, async () => {
     const existing = await ensureStoredBoards(orgId);
     const board = planNewBoard(existing, input, {
       id: newId("b", existing.map((b) => b.id)),
       now: Date.now(),
-      actorId,
+      actorId: actor.userId,
     });
     if ("error" in board) return board;
 
     await kv.set(boardDefKey(orgId, board.id), board);
     await kv.zadd(orgBoardsKey(orgId), { score: await nextPosition(orgId), member: board.id });
+    await recordEvent(orgId, actor, { type: "board.created", board: { id: board.id, title: board.title } });
     return board;
   });
 }
 
-async function runEffect(orgId: string, board: Board, effect: BoardEffect): Promise<void> {
-  if (effect.kind === "moveTickets") await moveTicketsBetweenColumns(orgId, board, effect.from, effect.to);
+async function runEffect(orgId: string, board: Board, effect: BoardEffect, actor: Actor): Promise<void> {
+  if (effect.kind === "moveTickets") await moveTicketsBetweenColumns(orgId, board, effect.from, effect.to, actor);
 }
 
 // Applies edit operations to a board (see applyBoardOps). `expectedVersion` is
@@ -149,7 +152,8 @@ export async function updateBoard(
   orgId: string,
   boardId: string,
   ops: BoardOp[],
-  expectedVersion: number | undefined
+  expectedVersion: number | undefined,
+  actor: Actor
 ): Promise<Board | OpError> {
   return withBoardsLock(orgId, async () => {
     const boards = await ensureStoredBoards(orgId);
@@ -162,8 +166,13 @@ export async function updateBoard(
     const result = applyBoardOps(board, ops, { others: boards.filter((b) => b.id !== boardId), now: Date.now() });
     if ("error" in result) return result;
 
-    for (const effect of result.effects) await runEffect(orgId, board, effect);
+    for (const effect of result.effects) await runEffect(orgId, board, effect, actor);
     await kv.set(boardDefKey(orgId, boardId), result.board);
+    await recordEvent(orgId, actor, {
+      type: "board.changed",
+      board: { id: boardId, title: result.board.title },
+      ops: [...new Set(ops.map((o) => o.op))],
+    });
     return result.board;
   });
 }
