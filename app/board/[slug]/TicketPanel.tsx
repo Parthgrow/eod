@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { PRIORITIES, ticketLabel, type Board as BoardDef } from "@/lib/boards";
-import type { Ticket, TicketMessage, TicketPayload } from "@/lib/tickets";
+import { activeFields, PRIORITIES, ticketLabel, type Board as BoardDef } from "@/lib/boards";
+import type { FieldValue, Ticket, TicketMessage, TicketPayload } from "@/lib/tickets";
 import type { TicketEdits } from "@/app/board/[slug]/Board";
-import { TagPicker, type TagOption } from "@/app/board/[slug]/Tags";
+import { FieldInput, localPart, sameValue, toInputValue, type FieldContext } from "@/app/board/[slug]/fields";
 
 type Tab = "conversation" | "payload";
 type Counts = { messageCount?: number; payloadCount?: number };
@@ -19,8 +19,6 @@ const ghostBtn =
   "text-xs text-zinc-500 hover:text-black dark:hover:text-white disabled:opacity-50";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-
-const localPart = (email: string) => email.split("@")[0];
 
 async function callApi<T>(
   url: string,
@@ -61,10 +59,7 @@ async function copyText(text: string) {
 export default function TicketPanel({
   board,
   ticket,
-  membersMap,
-  projectsMap,
-  tagCatalog,
-  onCreateTag,
+  ctx,
   currentUserId,
   busy,
   onClose,
@@ -75,10 +70,7 @@ export default function TicketPanel({
 }: {
   board: BoardDef;
   ticket: Ticket;
-  membersMap: Map<string, string>;
-  projectsMap: Map<string, string>;
-  tagCatalog: TagOption[];
-  onCreateTag: (name: string) => Promise<TagOption | string>;
+  ctx: FieldContext;
   currentUserId: string;
   busy: boolean;
   onClose: () => void;
@@ -93,15 +85,27 @@ export default function TicketPanel({
   const [title, setTitle] = useState(ticket.title);
   const [description, setDescription] = useState(ticket.description ?? "");
   const [priority, setPriority] = useState(ticket.priority ?? "");
-  const [tags, setTags] = useState<string[]>(ticket.tags ?? []);
+  const [assignee, setAssignee] = useState(ticket.assigneeId ?? "");
+  const fields = activeFields(board);
+  // Every board field's form value, as it was when the panel opened (`saved`)
+  // and as edited (`values`). Only changed fields are sent on save.
+  const saved = Object.fromEntries(fields.map((f) => [f.id, toInputValue(f, ticket, ctx)])) as Record<string, FieldValue>;
+  const [values, setValues] = useState<Record<string, FieldValue>>(saved);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const changedFields = fields.filter((f) => !sameValue(values[f.id] ?? "", saved[f.id] ?? ""));
   const dirty =
     title !== ticket.title ||
     description !== (ticket.description ?? "") ||
     priority !== (ticket.priority ?? "") ||
-    !sameTags(tags, ticket.tags ?? []);
+    assignee !== (ticket.assigneeId ?? "") ||
+    changedFields.length > 0;
+
+  function setValue(fieldId: string, value: FieldValue) {
+    setValues((prev) => ({ ...prev, [fieldId]: value }));
+    setSaveState("idle");
+  }
 
   const tabs: { id: Tab; label: string; count: number }[] = [];
   if (board.features.conversation) {
@@ -160,8 +164,13 @@ export default function TicketPanel({
     const error = await onSaveEdits(ticket, {
       title: title.trim(),
       description: description.trim(),
-      priority,
-      ...(board.tags ? { tags } : {}),
+      // Only when changed: an older value (e.g. "high") would fail validation
+      // and block an unrelated edit.
+      ...(priority !== (ticket.priority ?? "") ? { priority } : {}),
+      ...(assignee !== (ticket.assigneeId ?? "") ? { assigneeId: assignee } : {}),
+      ...(changedFields.length
+        ? { fields: Object.fromEntries(changedFields.map((f) => [f.id, values[f.id] ?? ""])) }
+        : {}),
     });
     if (error) {
       setSaveError(error);
@@ -170,9 +179,6 @@ export default function TicketPanel({
       setSaveState("saved");
     }
   }
-
-  const assigneeEmail = ticket.assigneeId ? membersMap.get(ticket.assigneeId) : undefined;
-  const projectName = ticket.projectId ? projectsMap.get(ticket.projectId) : undefined;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Ticket details">
@@ -263,18 +269,45 @@ export default function TicketPanel({
               </select>
             </Labeled>
           </div>
-          {board.tags && (
-            <TagPicker
-              label={board.tags.label}
-              tags={tagCatalog}
-              value={tags}
-              onChange={(next) => {
-                setTags(next);
+          <Labeled label="Assignee">
+            <select
+              value={assignee}
+              onChange={(e) => {
+                setAssignee(e.target.value);
                 setSaveState("idle");
               }}
-              onCreate={onCreateTag}
-            />
-          )}
+              className={fieldCls}
+            >
+              <option value="">Unassigned</option>
+              {ctx.members.map((m) => (
+                <option key={m.userId} value={m.userId}>
+                  {m.email}
+                </option>
+              ))}
+            </select>
+          </Labeled>
+          {fields.map((f) => {
+            const input = (
+              <FieldInput
+                field={f}
+                value={values[f.id] ?? (f.type === "tags" ? [] : "")}
+                onChange={(v) => setValue(f.id, v)}
+                ctx={ctx}
+                className={fieldCls}
+                emptyLabel="None"
+                placeholder=""
+                scope="panel"
+              />
+            );
+            // The tag picker carries its own label.
+            return f.type === "tags" ? (
+              <div key={f.id}>{input}</div>
+            ) : (
+              <Labeled key={f.id} label={f.required ? `${f.label} *` : f.label}>
+                {input}
+              </Labeled>
+            );
+          })}
           <Labeled label="Description">
             <textarea
               value={description}
@@ -286,10 +319,6 @@ export default function TicketPanel({
               className={`${fieldCls} resize-y`}
             />
           </Labeled>
-          <p className="text-xs text-zinc-500">
-            {assigneeEmail ? `Assignee: ${localPart(assigneeEmail)}` : "Unassigned"}
-            {projectName ? ` · Project: ${projectName}` : ""}
-          </p>
           <div className="flex items-center gap-3">
             <button type="submit" disabled={busy || saveState === "saving" || !dirty} className={primaryBtn}>
               {saveState === "saving" ? "Saving..." : "Save changes"}
@@ -347,10 +376,6 @@ export default function TicketPanel({
 }
 
 // Order doesn't matter for tags (the server stores them in catalog order).
-function sameTags(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((id) => b.includes(id));
-}
-
 function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">

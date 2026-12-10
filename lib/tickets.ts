@@ -1,8 +1,12 @@
-// A ticket is the atomic unit of work. One flat type across all boards; each
-// board-specific field is an optional typed column, and each board's def
-// (lib/boards.ts) declares which of them it uses.
+// A ticket is the atomic unit of work. One type across all boards: the built-in
+// properties every ticket has, plus `fields` — the values of its board's own
+// fields (lib/boards.ts), keyed by field id.
 
-export type TicketFieldKey = "provider" | "priority" | "projectId" | "assigneeId";
+import type { Board, FieldDef } from "@/lib/boards";
+
+// text / select (option id) / member (userId) / project (projectId) are strings;
+// tags are a list of tag ids.
+export type FieldValue = string | string[];
 
 export type Ticket = {
   id: string;
@@ -10,21 +14,62 @@ export type Ticket = {
   title: string;
   description?: string; // freeform notes; optional on every board
   status: string; // one of the board's column ids
+  priority?: string; // built in, optional: p1 / p2 / p3 (older support tickets may hold low/medium/high)
+  assigneeId?: string; // built in, optional: an org member's userId
+  fields?: Record<string, FieldValue>; // board field id -> value; absent / blank values are left out
   createdAt: number;
   updatedAt: number;
   createdBy?: string; // userId — set from session on create, never shown in UI
-  // board-specific / reference fields — all optional; each board uses a subset:
-  provider?: string;
-  priority?: string;
-  projectId?: string; // reference to a project (general board)
-  assigneeId?: string; // reference to an org member (universal)
-  tags?: string[]; // tag ids from the board's tag catalog (boards with `tags` only)
   // Derived, not stored in the ticket JSON: the store merges these in from the
   // per-board meta hash when tickets are listed / created.
   number?: number; // per-board sequence, shown as e.g. SUP-42
   messageCount?: number;
   payloadCount?: number;
 };
+
+// Tickets written before boards became data kept their board's field values at
+// the top level (`provider`, `projectId`, `tags`). The original boards use those
+// names as field ids, so moving any top-level value whose key is one of the
+// board's field ids into `fields` reads old and new tickets the same way — no
+// data migration needed. Writes always use the new shape.
+export function normalizeTicket(raw: Ticket, board: Board): Ticket {
+  const legacyKeys = board.fields.map((f) => f.id).filter((id) => id in raw);
+  if (legacyKeys.length === 0) return raw;
+
+  const ticket = { ...raw } as Ticket & Record<string, unknown>;
+  const fields: Record<string, FieldValue> = { ...raw.fields };
+  for (const id of legacyKeys) {
+    const value = ticket[id];
+    delete ticket[id];
+    if (fields[id] === undefined && isFieldValue(value) && !isBlank(value)) fields[id] = value;
+  }
+  if (Object.keys(fields).length > 0) ticket.fields = fields;
+  else delete ticket.fields;
+  return ticket;
+}
+
+function isFieldValue(v: unknown): v is FieldValue {
+  return typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"));
+}
+
+export function isBlank(v: FieldValue | undefined): boolean {
+  return v === undefined || (Array.isArray(v) ? v.length === 0 : v.trim() === "");
+}
+
+// A field's value on a ticket, as stored (ids, not names).
+export function fieldValue(ticket: Ticket, field: Pick<FieldDef, "id">): FieldValue | undefined {
+  return ticket.fields?.[field.id];
+}
+
+export function fieldText(ticket: Ticket, field: Pick<FieldDef, "id">): string {
+  const v = fieldValue(ticket, field);
+  return typeof v === "string" ? v : "";
+}
+
+export function fieldList(ticket: Ticket, field: Pick<FieldDef, "id">): string[] {
+  const v = fieldValue(ticket, field);
+  return Array.isArray(v) ? v : [];
+}
 
 // A note in a ticket's conversation. "request" = what the other side asked,
 // "response" = what we replied.
@@ -64,16 +109,6 @@ export type Tag = {
   name: string;
   createdAt: number;
   createdBy?: string; // userId; absent for the board's seeded defaults
-};
-
-export type FieldSpec = {
-  key: TicketFieldKey;
-  label: string;
-  // "member" and "project" are reference fields: the ticket stores an id, which is
-  // resolved to a display name via a lookup (org members / projects).
-  type: "text" | "select" | "member" | "project";
-  required?: boolean;
-  options?: readonly string[]; // for select
 };
 
 // createdBy is tracked server-side but never shown; strip it before a ticket

@@ -2,14 +2,11 @@ import "server-only";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import {
-  BOARDS,
-  PRIORITIES,
-  effectiveFields,
-  getBoardBySlug,
-  ticketLabel,
-  type Board,
-} from "@/lib/boards";
+import { activeFields, FIELD_TYPES, PRIORITIES, tagFields, ticketLabel, type Board, type FieldDef } from "@/lib/boards";
+import { createBoard, getBoardByPrefix, getBoardBySlug, listBoards, updateBoard } from "@/lib/boards-store";
+import { opAction, type BoardOp } from "@/lib/board-ops";
+import { BOARD_TEMPLATES } from "@/lib/board-templates";
+import { can } from "@/lib/authz";
 import {
   ENTRIES_PAGE_SIZE,
   getEntriesPage,
@@ -33,21 +30,25 @@ import {
   listTickets,
   removeTicket,
   updateTicket,
+  type TicketEdits,
 } from "@/lib/tickets-store";
-import { toClientPayload, toClientTicket, type Tag, type Ticket } from "@/lib/tickets";
-import { createTag, listTags, tagIdFor } from "@/lib/tags-store";
+import { fieldList, fieldValue, toClientPayload, toClientTicket, type Tag, type Ticket } from "@/lib/tickets";
+import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type TagField } from "@/lib/tags-store";
 
 // The EOD app's MCP tools. Transport-agnostic: the stdio script and the HTTP
 // route both build an McpServer and call registerTools(server, userId).
 //
 // Every tool goes through the same stores as the web routes. The caller's org
 // is always read from their user record (getUserContext), never from tool input.
+// Boards differ per workspace, so nothing here hard-codes a board: tools look
+// boards up in the caller's org and agents learn them from list_boards.
 
-export const MCP_SERVER_INFO = { name: "eod", version: "1.0.0" } as const;
+export const MCP_SERVER_INFO = { name: "eod", version: "1.3.0" } as const;
 
 export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspace.
-- Boards: ${BOARDS.map((b) => `"${b.slug}" (${b.title}, ids like ${b.prefix}-12)`).join(", ")}. Call list_boards for columns and fields.
-- Boards with tags (${BOARDS.filter((b) => b.tags).map((b) => `"${b.slug}"`).join(", ")}) let a ticket carry several tags, e.g. which LOS it affects. Call list_tags for the names.
+- Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template; update_board changes columns, fields and settings.
+- Besides title, description, status, priority (p1/p2/p3) and assignee, a ticket has its board's own fields. Pass them in \`fields\`, keyed by field id or label (see list_boards).
+- Tags fields (e.g. "LOS" on the los board) take a list of tag names; call list_tags for the names.
 - Tickets are referenced by their human id (e.g. SUP-42); a raw ticket uuid also works if you pass its board.
 - Dates are YYYY-MM-DD (UTC calendar day). "Today" is the current UTC day.
 - Everything is scoped to the user's workspace; teammates see the same tickets, projects and EOD feed.`;
@@ -86,12 +87,11 @@ function handler<A>(
 
 // ---- shared lookups ---------------------------------------------------------
 
-const BOARD_SLUGS = BOARDS.map((b) => b.slug) as [string, ...string[]];
-
-function boardOrThrow(slug: string): Board {
-  const board = getBoardBySlug(slug);
-  if (!board) throw new ToolError(`Unknown board "${slug}". Use one of: ${BOARD_SLUGS.join(", ")}.`);
-  return board;
+async function boardOrThrow(orgId: string, slug: string): Promise<Board> {
+  const board = await getBoardBySlug(orgId, slug.trim().toLowerCase());
+  if (board && !board.archivedAt) return board;
+  const slugs = (await listBoards(orgId)).map((b) => b.slug);
+  throw new ToolError(`Unknown board "${slug}". Use one of: ${slugs.join(", ")}.`);
 }
 
 // Accepts "SUP-42" (board inferred from the prefix), or a number / uuid plus a board.
@@ -107,19 +107,22 @@ async function resolveTicket(
   let id: string | null = null;
 
   if (human) {
-    board = BOARDS.find((b) => b.prefix.toLowerCase() === human[1].toLowerCase());
-    if (!board) throw new ToolError(`Unknown ticket prefix "${human[1]}". Prefixes: ${BOARDS.map((b) => b.prefix).join(", ")}.`);
+    board = await getBoardByPrefix(orgId, human[1]);
+    if (!board || board.archivedAt) {
+      const prefixes = (await listBoards(orgId)).map((b) => b.prefix);
+      throw new ToolError(`Unknown ticket prefix "${human[1]}". Prefixes: ${prefixes.join(", ")}.`);
+    }
     if (boardSlug && boardSlug !== board.slug) {
       throw new ToolError(`${raw} belongs to the "${board.slug}" board, not "${boardSlug}".`);
     }
     id = await getTicketIdByNumber(orgId, board.id, Number(human[2]));
   } else {
     if (!boardSlug) throw new ToolError(`Pass a ticket id like SUP-42, or pass "board" along with "${raw}".`);
-    board = boardOrThrow(boardSlug);
+    board = await boardOrThrow(orgId, boardSlug);
     id = /^\d+$/.test(raw) ? await getTicketIdByNumber(orgId, board.id, Number(raw)) : raw;
   }
 
-  const ticket = id ? await getTicket(orgId, board.id, id) : null;
+  const ticket = id ? await getTicket(orgId, board, id) : null;
   if (!ticket) throw new ToolError(`Ticket ${raw} not found.`);
   return { board, ticket };
 }
@@ -132,24 +135,103 @@ function resolveMember(members: OrgMember[], who: string): OrgMember {
   return m;
 }
 
-type Lookups = { members: OrgMember[]; projects: Project[]; tags: Tag[] };
+type Lookups = { members: OrgMember[]; projects: Project[]; tags: Record<string, Tag[]> };
 
 async function lookups(orgId: string, board?: Board): Promise<Lookups> {
   const [members, projects, tags] = await Promise.all([
     listMembers(orgId),
     listProjects(orgId),
-    board ? listTags(orgId, board) : Promise.resolve([]),
+    board ? listBoardTags(orgId, board) : Promise.resolve({}),
   ]);
   return { members, projects, tags };
 }
 
-function tagBoardOrThrow(slug: string): Board {
-  const board = boardOrThrow(slug);
-  if (!board.tags) {
-    const withTags = BOARDS.filter((b) => b.tags).map((b) => b.slug);
-    throw new ToolError(`The ${board.slug} board doesn't use tags. Boards with tags: ${withTags.join(", ")}.`);
+// The board's tags field named by id / label, or its first one.
+async function tagFieldOrThrow(orgId: string, slug: string | undefined, field?: string): Promise<{ board: Board; field: TagField }> {
+  let board: Board | undefined;
+  if (slug) board = await boardOrThrow(orgId, slug);
+  else board = (await listBoards(orgId)).find((b) => tagFields(b).length > 0);
+  if (!board) throw new ToolError("No board in this workspace has a tags field.");
+
+  const match = field ? tagFields(board).find((f) => f.id === field || f.label.toLowerCase() === field.trim().toLowerCase()) : undefined;
+  const resolved = resolveTagField(board, match?.id ?? field ?? null);
+  if ("error" in resolved) {
+    const withTags = (await listBoards(orgId)).filter((b) => tagFields(b).length > 0).map((b) => b.slug);
+    throw new ToolError(`${resolved.error} Boards with tags: ${withTags.join(", ") || "none"}.`);
   }
-  return board;
+  return { board, field: resolved };
+}
+
+// A field named by its id or its label (case-insensitive).
+function fieldOrThrow(board: Board, key: string): FieldDef {
+  const k = key.trim().toLowerCase();
+  const field = activeFields(board).find((f) => f.id.toLowerCase() === k || f.label.toLowerCase() === k);
+  if (!field) {
+    const names = activeFields(board).map((f) => `${f.label} (${f.id})`);
+    throw new ToolError(`The ${board.slug} board has no field "${key}". Fields: ${names.join(", ") || "none"}.`);
+  }
+  return field;
+}
+
+// Tool `fields` input ({ id or label: value }) -> store input keyed by field id.
+// Member fields take an email, a userId or "me" (the store wants the userId);
+// "" on a tags field clears it, like [] does.
+function fieldsInput(
+  board: Board,
+  input: Record<string, string | string[]> | undefined,
+  me: UserContext,
+  members: OrgMember[]
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input ?? {})) {
+    const field = fieldOrThrow(board, key);
+    if (field.type === "member" && typeof value === "string" && value.trim()) {
+      out[field.id] = value.trim().toLowerCase() === "me" ? me.userId : resolveMember(members, value).userId;
+    } else if (field.type === "tags" && value === "") {
+      out[field.id] = [];
+    } else {
+      out[field.id] = value;
+    }
+  }
+  return out;
+}
+
+// The older named arguments (`provider`, `project`, `tags`) map onto the board's
+// matching field, so existing prompts and agents keep working.
+function legacyFieldArgs(
+  board: Board,
+  args: { provider?: string; project?: string; tags?: string[] },
+  fields: Record<string, unknown>
+): void {
+  if (args.provider !== undefined) fields[fieldOrThrow(board, "provider").id] = args.provider;
+  if (args.project !== undefined) {
+    const f = activeFields(board).find((x) => x.type === "project");
+    if (!f) throw new ToolError(`The ${board.slug} board has no project field.`);
+    fields[f.id] = args.project;
+  }
+  if (args.tags !== undefined) {
+    const f = tagFields(board)[0];
+    if (!f) throw new ToolError(`The ${board.slug} board has no tags field.`);
+    fields[f.id] = args.tags;
+  }
+}
+
+// A field's value as a person would read it: option labels, emails, project and tag names.
+function fieldDisplay(field: FieldDef, ticket: Ticket, l: Lookups): string | string[] | undefined {
+  const v = fieldValue(ticket, field);
+  if (v === undefined) return undefined;
+  switch (field.type) {
+    case "tags":
+      return fieldList(ticket, field).map((id) => l.tags[field.id]?.find((t) => t.id === id)?.name ?? id);
+    case "select":
+      return field.options.find((o) => o.id === v)?.label ?? String(v);
+    case "member":
+      return l.members.find((m) => m.userId === v)?.email ?? String(v);
+    case "project":
+      return l.projects.find((p) => p.id === v)?.name ?? String(v);
+    default:
+      return String(v);
+  }
 }
 
 // The ticket as tools return it: human id, board slug, and names next to ids.
@@ -162,8 +244,9 @@ function present(board: Board, ticket: Ticket, l: Lookups) {
     boardId: undefined,
     statusLabel: board.columns.find((c) => c.id === t.status)?.label ?? t.status,
     assigneeEmail: t.assigneeId ? l.members.find((m) => m.userId === t.assigneeId)?.email : undefined,
-    projectName: t.projectId ? l.projects.find((p) => p.id === t.projectId)?.name : undefined,
-    tags: t.tags?.map((id) => l.tags.find((x) => x.id === id)?.name ?? id),
+    fields: board.fields
+      .filter((f) => fieldValue(t, f) !== undefined)
+      .map((f) => ({ id: f.id, label: f.label, value: fieldDisplay(f, t, l) })),
   };
 }
 
@@ -171,10 +254,42 @@ function presentEntry(e: EodEntry) {
   return { date: e.date, author: e.authorEmail, content: e.content, createdAt: e.createdAt, updatedAt: e.updatedAt };
 }
 
+function presentBoard(b: Board) {
+  return {
+    slug: b.slug,
+    title: b.title,
+    prefix: b.prefix,
+    columns: b.columns,
+    initialStatus: b.initialStatus,
+    builtInFields: [
+      { key: "priority", label: "Priority", options: PRIORITIES },
+      { key: "assignee", label: "Assignee", type: "member" },
+    ],
+    fields: activeFields(b).map((f) => ({
+      id: f.id,
+      label: f.label,
+      type: f.type,
+      required: !!f.required,
+      ...(f.type === "select" ? { options: f.options.map((o) => o.label) } : {}),
+      ...(f.type === "tags" ? { multiSelect: true, hint: "Tag names; see list_tags." } : {}),
+      ...(f.type === "project" ? { hint: "A project name; created if it doesn't exist." } : {}),
+      ...(f.type === "member" ? { hint: 'A member email, userId, or "me".' } : {}),
+    })),
+    features: b.features,
+  };
+}
+
 const dateSchema = z
   .string()
   .refine(isValidDateKey, "Must be a real date in YYYY-MM-DD format.")
   .describe("Date as YYYY-MM-DD (UTC). Defaults to today.");
+
+const fieldsSchema = z
+  .record(z.string(), z.union([z.string(), z.array(z.string())]))
+  .optional()
+  .describe(
+    'The board\'s own fields, keyed by field id or label (see list_boards), e.g. {"Provider": "Razorpay"} or {"LOS": ["Richpay"]}. "" or [] clears an optional field.'
+  );
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
@@ -212,8 +327,9 @@ export function registerTools(server: McpServer, userId: string): void {
     },
     handler(userId, "get_stats", async (_args: unknown, me) => {
       const today = todayDateKey();
+      const boards = await listBoards(me.orgId);
       const [perBoard, projects, members, todayEntry, mine] = await Promise.all([
-        Promise.all(BOARDS.map(async (b) => ({ board: b, tickets: await listTickets(me.orgId, b.id) }))),
+        Promise.all(boards.map(async (b) => ({ board: b, tickets: await listTickets(me.orgId, b) }))),
         listProjects(me.orgId),
         listMembers(me.orgId),
         getEntry(me.userId, today),
@@ -247,28 +363,99 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "List boards",
       description:
-        "Lists the ticket boards with their slug, ticket id prefix, columns (valid status values, in order), the initial status for new tickets, extra fields, and whether conversation/payloads are enabled.",
+        "Lists this workspace's ticket boards with their slug, ticket id prefix, columns (valid status values, in order), the initial status for new tickets, built-in and board-specific fields, and whether conversation/payloads are enabled.",
       annotations: READ,
     },
-    handler(userId, "list_boards", async () =>
-      ok(
-        BOARDS.map((b) => ({
-          slug: b.slug,
-          title: b.title,
-          prefix: b.prefix,
-          columns: b.columns,
-          initialStatus: b.initialStatus,
-          fields: effectiveFields(b).map((f) => ({
-            key: f.key === "projectId" ? "project" : f.key === "assigneeId" ? "assignee" : f.key,
-            label: f.label,
-            required: !!f.required,
-            ...(f.options ? { options: f.options } : {}),
-          })),
-          features: b.features,
-          ...(b.tags ? { tags: { label: b.tags.label, multiSelect: true } } : {}),
-        }))
-      )
-    )
+    handler(userId, "list_boards", async (_args: unknown, me) => ok((await listBoards(me.orgId)).map(presentBoard)))
+  );
+
+  server.registerTool(
+    "create_board",
+    {
+      title: "Create board",
+      description: `Creates a new ticket board in the workspace from a template. Templates: ${BOARD_TEMPLATES.map((t) => `"${t.id}" (${t.description})`).join("; ")}. The URL slug and ticket prefix are derived from the title unless given. Returns the board as list_boards shows it.`,
+      inputSchema: {
+        title: z.string().min(1).max(40).describe("Board name, e.g. Hiring."),
+        template: z
+          .enum(BOARD_TEMPLATES.map((t) => t.id) as [string, ...string[]])
+          .optional()
+          .describe('Template to start from. Default "kanban".'),
+        slug: z.string().optional().describe("URL name (lowercase letters, numbers, dashes). Must be unused."),
+        prefix: z.string().optional().describe("Ticket id prefix, 2–6 capital letters (e.g. HIR -> HIR-1). Must be unused."),
+      },
+      annotations: WRITE,
+    },
+    handler(userId, "create_board", async (args, me) => {
+      if (!(await can(me, "board.create"))) throw new ToolError("You don't have permission to create boards.");
+      const result = await createBoard(me.orgId, args, me.userId);
+      if ("error" in result) throw new ToolError(result.error);
+      return ok(presentBoard(result));
+    })
+  );
+
+  const opSchema = z.discriminatedUnion("op", [
+    z.object({ op: z.literal("rename"), title: z.string() }),
+    z.object({ op: z.literal("setSlug"), slug: z.string() }),
+    z.object({ op: z.literal("setPrefix"), prefix: z.string().describe("Old prefix keeps working for existing ids.") }),
+    z.object({ op: z.literal("setFeatures"), conversation: z.boolean().optional(), payloads: z.boolean().optional() }),
+    z.object({ op: z.literal("addColumn"), label: z.string() }),
+    z.object({ op: z.literal("renameColumn"), id: z.string().describe("Column id."), label: z.string() }),
+    z.object({ op: z.literal("reorderColumns"), ids: z.array(z.string()).describe("Every column id, in the new order.") }),
+    z.object({
+      op: z.literal("removeColumn"),
+      id: z.string(),
+      moveTo: z.string().describe("Column id its tickets move to."),
+    }),
+    z.object({ op: z.literal("setInitialStatus"), id: z.string().describe("Column new tickets start in.") }),
+    z.object({
+      op: z.literal("addField"),
+      field: z.object({
+        label: z.string(),
+        type: z.enum(FIELD_TYPES as [FieldDef["type"], ...FieldDef["type"][]]),
+        required: z.boolean().optional(),
+        options: z.array(z.string()).optional().describe("Choices, for type select."),
+      }),
+    }),
+    z.object({ op: z.literal("updateField"), id: z.string(), label: z.string().optional(), required: z.boolean().optional() }),
+    z.object({
+      op: z.literal("setOptions"),
+      id: z.string(),
+      options: z
+        .array(z.object({ id: z.string().optional(), label: z.string() }))
+        .describe("Full list of choices. Keep an option's id to keep tickets' values when renaming."),
+    }),
+    z.object({ op: z.literal("archiveField"), id: z.string() }),
+    z.object({ op: z.literal("restoreField"), id: z.string() }),
+    z.object({ op: z.literal("archive") }),
+    z.object({ op: z.literal("restore") }),
+  ]);
+
+  server.registerTool(
+    "update_board",
+    {
+      title: "Update board",
+      description:
+        "Changes a board's setup with a list of operations applied in order: rename, setSlug, setPrefix, setFeatures, addColumn, renameColumn, reorderColumns, removeColumn (moves its tickets to another column), setInitialStatus, addField, updateField, setOptions, archiveField, restoreField, archive, restore. Ids come from list_boards (column ids, field ids). Renames never touch tickets. Archived boards are hidden with their tickets until restored.",
+      inputSchema: {
+        board: z.string().min(1).describe("Board slug (archived boards too, to restore them)."),
+        ops: z.array(opSchema).min(1).max(50),
+      },
+      annotations: { ...WRITE, destructiveHint: true },
+    },
+    handler(userId, "update_board", async (args, me) => {
+      const board = await getBoardBySlug(me.orgId, args.board.trim().toLowerCase());
+      if (!board) {
+        const slugs = (await listBoards(me.orgId)).map((b) => b.slug);
+        throw new ToolError(`Unknown board "${args.board}". Use one of: ${slugs.join(", ")}.`);
+      }
+      const ops = args.ops as BoardOp[];
+      for (const action of new Set(ops.map(opAction))) {
+        if (!(await can(me, action))) throw new ToolError("You don't have permission to change this board.");
+      }
+      const result = await updateBoard(me.orgId, board.id, ops, undefined);
+      if ("error" in result) throw new ToolError(result.error);
+      return ok({ ...presentBoard(result), archived: !!result.archivedAt, archivedFields: result.fields.filter((f) => f.archivedAt).map((f) => ({ id: f.id, label: f.label })) });
+    })
   );
 
   // -- tickets --
@@ -280,26 +467,27 @@ export function registerTools(server: McpServer, userId: string): void {
       description:
         "Lists tickets on one board, oldest first, with optional filters. Returns at most `limit` tickets (default 50, max 200) plus the total that matched.",
       inputSchema: {
-        board: z.enum(BOARD_SLUGS).describe("Board slug (see list_boards)."),
+        board: z.string().min(1).describe("Board slug (see list_boards)."),
         status: z.string().optional().describe("Only tickets in this column id (e.g. in_progress)."),
         priority: z.enum(PRIORITIES).optional().describe("Only tickets with this priority."),
         assignee: z
           .string()
           .optional()
           .describe('Only tickets assigned to this member (email or userId). Use "me" for yourself, "none" for unassigned.'),
-        project: z.string().optional().describe("Only tickets in this project (name or id). General board only."),
+        project: z.string().optional().describe("Only tickets in this project (name or id). Boards with a project field."),
         tags: z
           .array(z.string())
           .optional()
-          .describe("Only tickets with ANY of these tags (names or ids). Boards with tags only, e.g. los."),
+          .describe("Only tickets with ANY of these tags (names or ids), in the board's first tags field unless tag_field is given."),
+        tag_field: z.string().optional().describe("Which tags field `tags` filters on (id or label)."),
         query: z.string().optional().describe("Case-insensitive text match on title and description."),
         limit: z.number().int().min(1).max(200).optional().describe("Max tickets to return. Default 50."),
       },
       annotations: READ,
     },
     handler(userId, "list_tickets", async (args, me) => {
-      const board = boardOrThrow(args.board);
-      const [tickets, l] = await Promise.all([listTickets(me.orgId, board.id), lookups(me.orgId, board)]);
+      const board = await boardOrThrow(me.orgId, args.board);
+      const [tickets, l] = await Promise.all([listTickets(me.orgId, board), lookups(me.orgId, board)]);
 
       let filtered = tickets;
       if (args.status) {
@@ -318,19 +506,22 @@ export function registerTools(server: McpServer, userId: string): void {
         }
       }
       if (args.project) {
+        const field = activeFields(board).find((f) => f.type === "project");
+        if (!field) throw new ToolError(`The ${board.slug} board has no project field.`);
         const p = args.project.trim().toLowerCase();
         const project = l.projects.find((x) => x.id === args.project || x.name.toLowerCase() === p);
         if (!project) throw new ToolError(`Project "${args.project}" not found. Call list_projects.`);
-        filtered = filtered.filter((t) => t.projectId === project.id);
+        filtered = filtered.filter((t) => fieldValue(t, field) === project.id);
       }
       if (args.tags?.length) {
-        tagBoardOrThrow(board.slug);
+        const { field } = await tagFieldOrThrow(me.orgId, board.slug, args.tag_field);
+        const catalog = l.tags[field.id] ?? [];
         const ids = args.tags.map((name) => {
-          const tag = l.tags.find((t) => t.id === tagIdFor(name));
-          if (!tag) throw new ToolError(`Unknown tag "${name}". Call list_tags.`);
+          const tag = catalog.find((t) => t.id === tagIdFor(name));
+          if (!tag) throw new ToolError(`Unknown ${field.label} tag "${name}". Call list_tags.`);
           return tag.id;
         });
-        filtered = filtered.filter((t) => (t.tags ?? []).some((id) => ids.includes(id)));
+        filtered = filtered.filter((t) => fieldList(t, field).some((id) => ids.includes(id)));
       }
       if (args.query) {
         const q = args.query.toLowerCase();
@@ -351,7 +542,7 @@ export function registerTools(server: McpServer, userId: string): void {
 
   const ticketRef = {
     ticket: z.string().min(1).describe('Ticket id like "SUP-42". A number or uuid also works together with "board".'),
-    board: z.enum(BOARD_SLUGS).optional().describe("Board slug. Only needed when `ticket` is not a prefixed id."),
+    board: z.string().optional().describe("Board slug. Only needed when `ticket` is not a prefixed id."),
   };
 
   server.registerTool(
@@ -379,46 +570,34 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Create ticket",
       description:
-        "Creates a ticket on a board in the board's initial column. Returns the new ticket with its id (e.g. GEN-7). `provider` is required on the api board. `project` (general board) is a project name; it is created if it doesn't exist.",
+        "Creates a ticket on a board in the board's initial column. Returns the new ticket with its id (e.g. GEN-7). Board-specific fields go in `fields` (see list_boards for which are required). `provider`, `project` and `tags` are shortcuts for the board's field of that kind.",
       inputSchema: {
-        board: z.enum(BOARD_SLUGS).describe("Board slug (see list_boards)."),
+        board: z.string().min(1).describe("Board slug (see list_boards)."),
         title: z.string().min(1).describe("Ticket title."),
         description: z.string().optional().describe("Freeform notes (markdown)."),
         priority: z.enum(PRIORITIES).optional().describe("Priority."),
         assignee: z.string().optional().describe('Assignee email or userId, or "me".'),
-        project: z.string().optional().describe("Project name (general board only)."),
-        provider: z.string().optional().describe("Provider name (api board only, required there)."),
-        tags: z
-          .array(z.string())
-          .optional()
-          .describe("Tag names or ids (boards with tags only, e.g. LOS names on the los board). Must exist; see list_tags."),
+        fields: fieldsSchema,
+        project: z.string().optional().describe("Shortcut: project name for the board's project field; created if it doesn't exist."),
+        provider: z.string().optional().describe("Shortcut: the Provider field (api board)."),
+        tags: z.array(z.string()).optional().describe("Shortcut: tag names for the board's first tags field (e.g. LOS names on the los board). Must exist; see list_tags."),
       },
       annotations: WRITE,
     },
     handler(userId, "create_ticket", async (args, me) => {
-      const board = boardOrThrow(args.board);
+      const board = await boardOrThrow(me.orgId, args.board);
       const l = await lookups(me.orgId);
 
+      const fields = fieldsInput(board, args.fields, me, l.members);
+      legacyFieldArgs(board, args, fields);
       const input: Record<string, unknown> = {
         title: args.title,
         description: args.description,
         priority: args.priority,
-        provider: args.provider,
+        fields,
       };
       if (args.assignee) {
         input.assigneeId = args.assignee.trim().toLowerCase() === "me" ? me.userId : resolveMember(l.members, args.assignee).userId;
-      }
-      if (args.project) {
-        if (!board.fields.some((f) => f.key === "projectId")) throw new ToolError(`The ${board.slug} board has no project field.`);
-        input.projectId = args.project; // the store finds-or-creates by name
-      }
-      if (args.provider && !board.fields.some((f) => f.key === "provider")) {
-        throw new ToolError(`The ${board.slug} board has no provider field.`);
-      }
-
-      if (args.tags !== undefined) {
-        tagBoardOrThrow(board.slug);
-        input.tags = args.tags;
       }
 
       const result = await createTicket(me.orgId, board, input, me.userId);
@@ -432,35 +611,48 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Update ticket",
       description:
-        'Edits a ticket. Only the fields you pass change. `status` moves it to another column (see list_boards). Pass "" for description or priority to clear it.',
+        'Edits a ticket. Only what you pass changes. `status` moves it to another column (see list_boards). Pass "" for description, priority or assignee to clear it; board fields go in `fields`.',
       inputSchema: {
         ...ticketRef,
         status: z.string().optional().describe("New column id."),
         title: z.string().optional().describe("New title (cannot be empty)."),
         description: z.string().optional().describe('New description; "" clears it.'),
         priority: z.enum([...PRIORITIES, ""]).optional().describe('New priority; "" clears it.'),
+        assignee: z.string().optional().describe('Assignee email or userId, "me", or "" to unassign.'),
+        fields: fieldsSchema,
         tags: z
           .array(z.string())
           .optional()
-          .describe("Replaces the ticket's tags (names or ids); [] removes all. Boards with tags only."),
+          .describe("Shortcut: replaces the tags in the board's first tags field (names or ids); [] removes all."),
       },
       annotations: { ...WRITE, idempotentHint: true },
     },
     handler(userId, "update_ticket", async (args, me) => {
       const { board, ticket } = await resolveTicket(me.orgId, args.ticket, args.board);
-      const result = await updateTicket(me.orgId, board, ticket.id, {
+      const edits: TicketEdits = {
         status: args.status,
         title: args.title,
         description: args.description,
         priority: args.priority,
-        tags: args.tags,
-      });
+      };
+      if (args.assignee !== undefined) {
+        const a = args.assignee.trim();
+        edits.assigneeId =
+          a === "" ? "" : a.toLowerCase() === "me" ? me.userId : resolveMember(await listMembers(me.orgId), a).userId;
+      }
+      if (args.fields !== undefined || args.tags !== undefined) {
+        const fields = fieldsInput(board, args.fields, me, await listMembers(me.orgId));
+        legacyFieldArgs(board, { tags: args.tags }, fields);
+        edits.fields = fields;
+      }
+
+      const result = await updateTicket(me.orgId, board, ticket.id, edits, me.userId);
       if (result === null) throw new ToolError(`Ticket ${args.ticket} not found.`);
       if ("error" in result) throw new ToolError(result.error);
 
       // Re-read rather than merging the old ticket over the result: a merge would
-      // bring back a description or priority that was just cleared.
-      const fresh = await getTicket(me.orgId, board.id, ticket.id);
+      // bring back a value that was just cleared.
+      const fresh = await getTicket(me.orgId, board, ticket.id);
       return ok(present(board, fresh ?? result, await lookups(me.orgId, board)));
     })
   );
@@ -491,7 +683,7 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Add ticket message",
       description:
-        'Adds a message to a ticket\'s conversation (support board). kind "request" is what the other side asked; "response" is what we replied. Max 5000 characters. You are recorded as the author.',
+        'Adds a message to a ticket\'s conversation (boards with conversation enabled, e.g. support). kind "request" is what the other side asked; "response" is what we replied. Max 5000 characters. You are recorded as the author.',
       inputSchema: {
         ...ticketRef,
         kind: z.enum(["request", "response"]).describe("request = from the other side, response = our reply."),
@@ -516,7 +708,7 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Add ticket payload",
       description:
-        "Attaches an API request/response pair to a ticket (api and support boards). At least one body is required; bodies are stored as raw text (max 100KB each).",
+        "Attaches an API request/response pair to a ticket (boards with payloads enabled, e.g. api and support). At least one body is required; bodies are stored as raw text (max 100KB each).",
       inputSchema: {
         ...ticketRef,
         request_body: z.string().optional().describe("Request body (raw text, often JSON)."),
@@ -552,16 +744,17 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "List tags",
       description:
-        "Lists a board's tags (id, name). Only boards with tags have them, e.g. the los board, whose tags say which LOS a ticket affects. The defaults are created on first use.",
+        "Lists the tags (id, name) of a board's tags field, e.g. the LOS field on the los board, which says which LOS a ticket affects. Defaults to the first board with a tags field. A field's default tags are created on first use.",
       inputSchema: {
-        board: z.enum(BOARD_SLUGS).optional().describe("Board slug. Defaults to the first board with tags (los)."),
+        board: z.string().optional().describe("Board slug. Defaults to the first board with a tags field."),
+        field: z.string().optional().describe("Tags field id or label. Defaults to the board's first tags field."),
       },
       annotations: READ,
     },
     handler(userId, "list_tags", async (args, me) => {
-      const board = tagBoardOrThrow(args.board ?? BOARDS.find((b) => b.tags)!.slug);
-      const tags = await listTags(me.orgId, board);
-      return ok({ board: board.slug, label: board.tags!.label, tags: tags.map((t) => ({ id: t.id, name: t.name })) });
+      const { board, field } = await tagFieldOrThrow(me.orgId, args.board, args.field);
+      const tags = await listTags(me.orgId, board, field);
+      return ok({ board: board.slug, field: field.id, label: field.label, tags: tags.map((t) => ({ id: t.id, name: t.name })) });
     })
   );
 
@@ -570,18 +763,19 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Create tag",
       description:
-        "Adds a tag to a board's tag list (e.g. a new LOS on the los board). Names are unique per board, case-insensitive; adding an existing name returns the existing tag. Max 30 characters.",
+        "Adds a tag to a board's tags field (e.g. a new LOS on the los board). Names are unique per field, case-insensitive; adding an existing name returns the existing tag. Max 30 characters.",
       inputSchema: {
         name: z.string().min(1).describe("Tag name, e.g. Richpay."),
-        board: z.enum(BOARD_SLUGS).optional().describe("Board slug. Defaults to the first board with tags (los)."),
+        board: z.string().optional().describe("Board slug. Defaults to the first board with a tags field."),
+        field: z.string().optional().describe("Tags field id or label. Defaults to the board's first tags field."),
       },
       annotations: { ...WRITE, idempotentHint: true },
     },
     handler(userId, "create_tag", async (args, me) => {
-      const board = tagBoardOrThrow(args.board ?? BOARDS.find((b) => b.tags)!.slug);
-      const result = await createTag(me.orgId, board, args.name, me.userId);
+      const { board, field } = await tagFieldOrThrow(me.orgId, args.board, args.field);
+      const result = await createTag(me.orgId, board, field, args.name, me.userId);
       if ("error" in result) throw new ToolError(result.error);
-      return ok({ board: board.slug, created: result.created, tag: { id: result.tag.id, name: result.tag.name } });
+      return ok({ board: board.slug, field: field.id, created: result.created, tag: { id: result.tag.id, name: result.tag.name } });
     })
   );
 
@@ -686,11 +880,11 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Save EOD",
       description:
-        "Writes your EOD for a day (YYYY-MM-DD, default today UTC). Today's entry replaces the existing text, or with append: true adds to the end of it. A past day can only be written if it has no entry yet; future days are rejected.",
+        "Writes your EOD for a day (YYYY-MM-DD, default today UTC). Today's and yesterday's entries replace the existing text, or with append: true add to the end of it. An older day can only be written if it has no entry yet; future days are rejected.",
       inputSchema: {
         content: z.string().min(1).describe("The EOD text (markdown)."),
         date: dateSchema.optional(),
-        append: z.boolean().optional().describe("Add to today's existing entry instead of replacing it. Default false."),
+        append: z.boolean().optional().describe("Add to the existing entry (today or yesterday) instead of replacing it. Default false."),
       },
       annotations: WRITE,
     },

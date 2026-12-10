@@ -25,3 +25,19 @@ export async function requireSession(): Promise<SessionPayload | Response> {
   }
   return session;
 }
+
+// For agent-facing Route Handlers (e.g. the EOW writer): a shared secret in
+// the `x-api-key` header, checked against AGENT_API_KEY. No per-org keys and
+// no userId — this is a v1-simple, single-secret gate meant for one trusted
+// caller. The caller supplies orgId/userId in the request body.
+export async function requireAgentAuth(request: Request): Promise<true | Response> {
+  const expected = process.env.AGENT_API_KEY;
+  if (!expected) {
+    return Response.json({ error: "Agent API is not configured." }, { status: 503 });
+  }
+  const key = request.headers.get("x-api-key");
+  if (key !== expected) {
+    return new Response(null, { status: 401 });
+  }
+  return true;
+}

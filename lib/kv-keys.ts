@@ -35,6 +35,20 @@ export function userOrgsKey(userId: string): string {
   return `eod:user:${userId}:orgs`; // Set<orgId> — user → orgs index (many-to-many seam)
 }
 
+// Board definitions — each org's boards, stored once the org has its own (until
+// then the org reads the original four from lib/board-templates.ts).
+export function orgBoardsKey(orgId: string): string {
+  return `org:${orgId}:boards`; // zset — boardId, scored by tab position
+}
+
+export function boardDefKey(orgId: string, boardId: string): string {
+  return `org:${orgId}:board:${boardId}:def`; // json — Board (lib/boards.ts)
+}
+
+export function boardsLockKey(orgId: string): string {
+  return `org:${orgId}:boards_lock`; // string, short TTL — held while a board change is saved
+}
+
 // Boards & tickets — a board's tickets are scoped to an organization.
 export function boardTicketsIndexKey(orgId: string, boardId: string): string {
   return `org:${orgId}:board:${boardId}:tickets`;
@@ -67,8 +81,12 @@ export function ticketPayloadsKey(orgId: string, boardId: string, ticketId: stri
   return `org:${orgId}:board:${boardId}:ticket:${ticketId}:payloads`; // Hash — payloadId → json
 }
 
-export function boardTagsKey(orgId: string, boardId: string): string {
-  return `org:${orgId}:board:${boardId}:tags`; // Hash — tagId → { id, name, createdAt, createdBy? }
+// The tag list behind one tags field. The LOS board's original field ("tags")
+// keeps the key it has always used, so its list never needs moving.
+export function fieldTagsKey(orgId: string, boardId: string, fieldId: string): string {
+  return fieldId === "tags"
+    ? `org:${orgId}:board:${boardId}:tags` // Hash — tagId → { id, name, createdAt, createdBy? }
+    : `org:${orgId}:board:${boardId}:field:${fieldId}:tags`; // same shape
 }
 
 // Projects — a normalized entity referenced by tickets, scoped to an organization.
@@ -93,4 +111,18 @@ export function mcpTokenKey(sha256: string): string {
 
 export function userMcpTokensKey(userId: string): string {
   return `eod:user:${userId}:mcp_tokens`; // Hash — tokenId → { id, name, hint, hash, createdAt }
+}
+
+// End-of-week summaries — agent-generated rollups of a user's EODs.
+export function eowEntryKey(userId: string, weekKey: string): string {
+  return `eod:user:${userId}:eow:${weekKey}`;
+}
+
+export function eowIndexKey(userId: string): string {
+  return `eod:user:${userId}:eow_weeks`;
+}
+
+// Org-wide EOW feed — sorted set of `${weekKey}#${userId}` refs, scored by week.
+export function orgEowIndexKey(orgId: string): string {
+  return `org:${orgId}:eow_index`;
 }

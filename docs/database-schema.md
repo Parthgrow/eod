@@ -7,7 +7,7 @@ builders themselves live in `lib/kv-keys.ts`.
 > **Sessions are not in KV.** A signed JWT (`eod_session`, an httpOnly cookie)
 > carries `{ userId, email, orgId }`. See `lib/session.ts`.
 
-_Last updated: 2026-11-18 (LOS & CRM board, tags)_
+_Last updated: 2026-12-07 (boards stored per org; ticket `fields`)_
 
 ## Conventions
 
@@ -47,63 +47,111 @@ or `personal:{userId}` for public-domain / solo users.
 |-----|------|-------|---------|
 | `org:{orgId}` | hash | `{ id, kind, domain, name, createdAt, createdBy }` | The workspace; `kind` = `team` \| `personal` |
 | `org:{orgId}:members` | set | `userId…` | Index: org → its users |
-| `org:{orgId}:member:{userId}` | hash | `{ userId, orgId, role, joinedAt }` | Membership "row"; `role` = `member` |
+| `org:{orgId}:member:{userId}` | hash | `{ userId, orgId, role, joinedAt }` | Membership "row"; `role` = `admin` \| `member` |
 | `eod:user:{userId}:orgs` | set | `orgId…` | Index: user → their orgs (many-to-many seam) |
 
-## Boards & tickets
+**Roles.** The member who creates an org is its `admin`; everyone else joins
+as `member`. Rows written before roles existed read as `member` (the migration
+makes each org's creator its admin). What each role may do lives in one table,
+`lib/permissions.ts`; today both roles may create, edit, archive and reorder
+boards. The role is read from this row on each check (not from the session
+cookie), so a change applies immediately.
 
-Boards are **defined in code** (`lib/boards.ts`), not stored in KV — a fixed
-catalog (`api`, `support`, `general`, `los`), each with its own columns and fields. A
-**ticket** is the atomic card; it lives on one board, scoped to the org.
+## Boards
+
+Boards are **data, per org**. A board definition (`Board` in `lib/boards.ts`)
+holds its title, URL slug, ticket prefix, columns, the column new tickets start
+in, its own fields, and which side-panel features it has.
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `org:{orgId}:boards` | zset | member `boardId`, score = tab position | The org's boards, in tab order |
+| `org:{orgId}:board:{boardId}:def` | json | `{ id, slug, title, prefix, prefixAliases?, columns: [{ id, label }], initialStatus, fields: FieldDef[], features: { conversation, payloads }, version, createdAt, createdBy?, updatedAt, archivedAt? }` | One board definition |
+| `org:{orgId}:boards_lock` | string (60s TTL) | random token | Held while a board change is saved, so two changes can't race (e.g. both take the same slug) |
+
+**Ids never change; names do.** `boardId`, column ids, field ids and select
+option ids are set once and stored on tickets. Titles, slugs, prefixes and
+labels can change freely. Earlier prefixes stay in `prefixAliases`, so an old
+id like `SUP-42` keeps resolving.
+
+**Orgs without stored boards.** Until an org creates or edits a board, it has
+no `org:{orgId}:boards` key and reads the **original four** boards from
+`lib/board-templates.ts` (`LEGACY_BOARDS`: `api`, `support`, `general`, `los`,
+with the same ids, columns and prefixes as before). This is computed on read —
+nothing is written — so the code works before any migration has run:
+- a **team** org (or one with no org record) gets all four, as before;
+- a **personal** org gets General, plus any original board it already has
+  tickets on.
+
+**New boards** start from a template in `lib/board-templates.ts` (Kanban,
+Support desk, Pipeline, Tagged, Blank) via `/boards/new`, `POST /api/boards` or
+the `create_board` MCP tool. The URL slug and ticket prefix are derived from the
+title and made unique unless given; slugs and prefixes (current and earlier)
+are unique per org. Creating the first board stores the org's original boards
+first, so they keep their tab positions.
+
+**Editing a board** (`/board/{slug}/settings`, `PATCH /api/boards/{slug}`, the
+`update_board` MCP tool) sends a list of operations (`BoardOp` in
+`lib/board-ops.ts`) plus the `version` the editor loaded; a stale version gets
+a 409 instead of overwriting someone else's change. Rules:
+- Renaming a board, column, field or select option only changes its label —
+  no ticket is rewritten.
+- Changing the prefix keeps the old one in `prefixAliases`; prefixes (current
+  and earlier) can't be reused by another board.
+- Removing a column requires a column to move its tickets to; the tickets are
+  moved first (batched), then the board is saved. A ticket whose status isn't
+  a column (e.g. written by someone mid-removal) shows in the board's start
+  column and is repaired on its next edit, so it can never disappear.
+- A new required field applies to new tickets; editing an older ticket doesn't
+  force it unless that field is being edited.
+- Fields are archived, not deleted (values stay on tickets; restore brings them
+  back). A field's type can't change — archive it and add a new one. Removing a
+  select option leaves tickets that had it showing no value.
+- Archiving a board hides it and its tickets (pages, API, MCP); nothing is
+  deleted, and `/boards` can restore it. The last active board can't be archived.
+- Tab order is the zset score; `/boards` (or `PUT /api/boards/order`) reorders.
+
+**Fields** (`FieldDef`): `{ id, label, type, required?, archivedAt? }` where
+`type` is `text`, `select` (`options: [{ id, label }]`), `tags` (multi-select;
+optional `defaults`), `member` (a userId) or `project` (a projectId). Archived
+fields are hidden from forms and cards; tickets keep their values. Field ids
+can't reuse a built-in ticket property name.
+
+## Tickets
+
+A **ticket** is the atomic card; it lives on one board, scoped to the org.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
 | `org:{orgId}:board:{boardId}:tickets` | set | `ticketId…` | Index of a board's tickets |
-| `org:{orgId}:board:{boardId}:ticket:{id}` | json | `{ id, boardId, title, description?, status, createdAt, updatedAt, createdBy, assigneeId?, projectId?, …board fields }` | A single ticket |
+| `org:{orgId}:board:{boardId}:ticket:{id}` | json | `{ id, boardId, title, description?, status, priority?, assigneeId?, fields?, createdAt, updatedAt, createdBy }` | A single ticket |
 | `org:{orgId}:board:{boardId}:seq` | string (int) | last issued number | Counter behind the human ticket id (`SUP-42`) |
 | `org:{orgId}:board:{boardId}:ticket_meta` | hash | `{id}:n` number, `{id}:m` message count, `{id}:p` payload count | Per-ticket number + counters, kept out of the ticket JSON |
 | `org:{orgId}:board:{boardId}:ticket_numbers` | hash | `number → ticketId` | Look a ticket up by its number |
 | `org:{orgId}:board:{boardId}:ticket:{id}:messages` | hash | `messageId → { id, ticketId, kind: "request"\|"response", body, authorId, authorEmail, createdAt, editedAt? }` | The ticket's conversation (sorted by `createdAt` in the app) |
-| `org:{orgId}:board:{boardId}:tags` | hash | `tagId → { id, name, createdAt, createdBy? }` | The board's tag catalog (boards with `tags` in `lib/boards.ts` only) |
 | `org:{orgId}:board:{boardId}:ticket:{id}:payloads` | hash | `payloadId → { id, ticketId, request: { body, method?, url? }, response: { body, status? }, createdBy, createdAt, updatedAt? }` | API request/response pairs (sorted by `createdAt` in the app) |
+| `org:{orgId}:board:{boardId}:tags` | hash | `tagId → { id, name, createdAt, createdBy? }` | Tag list of the LOS board's original tags field (field id `tags`) |
+| `org:{orgId}:board:{boardId}:field:{fieldId}:tags` | hash | same as above | Tag list of any other tags field |
 
-**Ticket number (`SUP-42`).** Each board has a `prefix` in `lib/boards.ts`
-(`API`, `SUP`, `GEN`). A ticket's number is assigned on create, and lazily the
-first time an older ticket is listed (oldest first) — only `ticket_meta` /
-`ticket_numbers` are written, never the ticket JSON. The first writer of
-`{id}:n` wins (`HSETNX`), so concurrent loads can't double-number a ticket;
-a lost race just leaves a gap in the sequence.
-
-**Tags (multi-select).** A board can declare `tags` in `lib/boards.ts` (today
-only **LOS & CRM**, `los`, whose tags say which LOS a card affects: several
-LOS instances run on one codebase). The catalog hash is seeded with the board's
-`defaults` (`Richpay`, `Richman`, `Kuberloan`) via `HSETNX` the first time it is
-read, so nothing needs migrating. Users add more from the board. A tag's `id` is
-its lowercased, dashed name (`Rich Pay` → `rich-pay`), which keeps names unique
-per board. Tickets store tag **ids** in `tags`; limits: 50 tags per board, 10 per
-ticket, 30 characters per name.
-
-**Conversation and payloads** are per-board features (`features` in
-`lib/boards.ts`; Support has both, API integrations has payloads only) shown in
-the ticket side panel. They are hashes keyed by item id so one item can be
-edited or deleted atomically. Limits: 200 messages / 50 payloads per ticket,
-100KB per payload body. Messages are author-only edit/delete; payloads can be
-edited by any org member. Deleting a ticket deletes its messages, payloads,
-number and counters.
-
-Fields on a ticket:
+Properties on a ticket:
 - **`title`** — required, editable.
-- **`description`** — universal, optional freeform text; absent when blank (an
-  empty edit removes the key rather than storing `""`).
+- **`description`** — optional freeform text; absent when blank (an empty edit
+  removes the key rather than storing `""`).
+- **`status`** — one of the board's column ids.
+- **`priority`** — optional; one of `p1`, `p2`, `p3`. An empty value removes the key.
+- **`assigneeId`** — optional; an org member's userId (shown on the card as the part before `@`).
+- **`fields`** — the board's own field values, keyed by field id; absent / blank
+  values are left out. `text` → string, `select` → option id, `tags` → tag ids
+  (in list order), `member` → userId, `project` → projectId.
 - **`createdBy`** — userId who created it (set from session; **not** shown in the UI).
-- **`priority`** — universal, optional; one of `p1`, `p2`, `p3`. Editable inline
-  on the card; an empty value removes the key. (Was previously a support-board
-  field with `low`/`medium`/`high` — see the migration note below.)
-- **`assigneeId`** — universal, optional; references an org member (shown on the card as the part before `@`).
-- **`tags`** — boards with tags only (`los`); an array of tag ids, absent when
-  empty (an empty edit removes the key). Stored in catalog order.
-- **`projectId`** — general board only; references a project (see Projects below).
-- Board-specific fields (e.g. `provider`) — optional typed columns; each board's def declares which it uses.
+
+> **Older tickets (no migration needed).** Tickets written before boards became
+> data keep their field values at the top level: `provider` (api), `projectId`
+> (general), `tags` (los). The original boards use exactly those names as field
+> ids, so `normalizeTicket()` (`lib/tickets.ts`) moves any top-level value whose
+> key is one of the board's field ids into `fields` when a ticket is read. Every
+> write stores the new shape, so tickets convert as they are edited. The
+> migration script converts the rest in one go (optional).
 
 > **Legacy priority values.** Support tickets created before priority became
 > universal hold `low` / `medium` / `high`. They still display and still filter;
@@ -111,12 +159,40 @@ Fields on a ticket:
 > silently drop it. Nothing migrates them automatically — map them to
 > `high→p1`, `medium→p2`, `low→p3` if you want them normalised.
 
-`status` is one of the board's column ids. (`boardId` is the internal id, e.g.
-`integrations`, whose URL slug is `api`.)
+**Ticket number (`SUP-42`).** A ticket's number is assigned on create, and
+lazily the first time an older ticket is listed (oldest first) — only
+`ticket_meta` / `ticket_numbers` are written, never the ticket JSON. The first
+writer of `{id}:n` wins (`HSETNX`), so concurrent loads can't double-number a
+ticket; a lost race just leaves a gap in the sequence.
+
+**Tags (multi-select fields).** A `tags` field's list is seeded with the
+field's `defaults` via `HSETNX` the first time it is read (the LOS board's
+`Richpay`, `Richman`, `Kuberloan`). Users add more from the board. A tag's `id`
+is its lowercased, dashed name (`Rich Pay` → `rich-pay`), which keeps names
+unique per field. Limits: 50 tags per field, 10 per ticket per field, 30
+characters per name.
+
+**Moving a ticket to another board (not built yet; the model is ready for
+it).** Ticket ids are global, numbers are per board, and nothing outside the
+ticket's own keys refers to its board. A move would: rename the ticket's JSON,
+`:messages` and `:payloads` keys to the target board; move its `ticket_meta`
+entries; swap it between the two `:tickets` index sets; give it a number on the
+target board; map its status (a target column) and its `fields` (target field
+ids; values with no match kept under a `detachedFields` key); and record
+`ticketId → boardId` in an org-level hash (`org:{orgId}:ticket_boards`) that
+`SUP-42`-style lookups check after resolving the old board's
+`ticket_numbers`, so old ids keep working.
+
+**Conversation and payloads** are per-board features (`features` on the board;
+Support has both, API integrations has payloads only) shown in the ticket side
+panel. They are hashes keyed by item id so one item can be edited or deleted
+atomically. Limits: 200 messages / 50 payloads per ticket, 100KB per payload
+body. Messages are author-only edit/delete; payloads can be edited by any org
+member. Deleting a ticket deletes its messages, payloads, number and counters.
 
 ## Projects
 
-Normalized entities that tickets reference by id (the general board's `projectId`).
+Normalized entities that tickets reference by id (from `project` fields, e.g. the general board's Project).
 Created inline from the ticket form or on the `/projects` page; names are unique
 per org (case-insensitive).
 
@@ -127,7 +203,9 @@ per org (case-insensitive).
 
 ## End-of-day (EOD) entries
 
-Entries are authored per-user per-day, and surfaced org-wide.
+Entries are authored per-user per-day, and surfaced org-wide. Today's and
+yesterday's entries are freely editable (upsert); anything older is
+write-once.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
@@ -135,15 +213,56 @@ Entries are authored per-user per-day, and surfaced org-wide.
 | `eod:user:{userId}:entry_dates` | zset | member `date`, score `YYYYMMDD` | Index of a user's own entries |
 | `org:{orgId}:eod_index` | zset | member `{date}#{userId}`, score `YYYYMMDD` | The org-wide feed (all members) |
 
+## End-of-week (EOW) entries
+
+Weekly rollups, one per user per ISO week (`YYYY-Www`, Mon–Sun UTC). Always an
+upsert — no write-once lock. `POST /api/eow` accepts two callers:
+
+- **Agent** (`x-api-key: AGENT_API_KEY` header) — `orgId`/`userId` from the
+  request body, `generatedBy: "agent"`. The intended long-term path once
+  summarization is automated.
+- **Session** (logged-in user, cookie auth) — `orgId`/`userId` from the
+  session, same trust model as `/api/eod`, `generatedBy: "manual"`. This is
+  the v1 stand-in: the `/eow` page lets a user write their own current- and
+  previous-week summary until the agent is wired up. The org-wide feed on
+  `/eow` (`EowList`) stays read-only regardless of origin.
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `eod:user:{userId}:eow:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy: "agent" \| "manual", createdAt, updatedAt }` | One person's EOW for one ISO week |
+| `eod:user:{userId}:eow_weeks` | zset | member `weekKey`, score `YYYYMMDD` (of `startDate`) | Index of a user's own EOW entries |
+| `org:{orgId}:eow_index` | zset | member `{weekKey}#{userId}`, score `YYYYMMDD` (of `startDate`) | The org-wide feed (all members) |
+
+`sourceDates` is the set of that user's EOD dates (from `entry_dates`) falling
+within the week — stamped by the agent write for traceability back to the
+underlying EODs.
+
 ---
+
+## Migrations
+
+`scripts/migrate-boards.ts` (one-off, idempotent; **dry run by default**):
+
+```
+npx tsx --conditions=react-server --env-file=.env scripts/migrate-boards.ts          # dry run
+npx tsx --conditions=react-server --env-file=.env scripts/migrate-boards.ts --apply  # write
+```
+
+Per org it stores the boards the org currently sees, makes the org's creator
+its admin if it has none, and rewrites old-shape tickets into `fields`. The app
+does not depend on it (reads handle both shapes), so it can run any time after
+deploying. Old keys are never deleted.
 
 ## Relationships
 
 ```
 Organization  ─ org:{orgId}
    ├─ members ──────< User           eod:user:{userId}   (.orgId → org)
-   ├─ boards ───────< Ticket         org:{orgId}:board:{boardId}:ticket:{id}
-   ├─ projects ─────< Project        org:{orgId}:project:{id}   (ticket.projectId →)
-   └─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
-                                     (authored per-user, indexed at the org)
+   ├─ boards ───────< Board          org:{orgId}:board:{boardId}:def
+   │                   └──< Ticket    org:{orgId}:board:{boardId}:ticket:{id}
+   ├─ projects ─────< Project        org:{orgId}:project:{id}   (ticket.fields[projectField] →)
+   ├─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
+   │                                 (authored per-user, indexed at the org)
+   └─ eow_index ────< EOW Entry      eod:user:{userId}:eow:{weekKey}
+                                     (agent-written, rolls up that week's EOD entries)
 ```
