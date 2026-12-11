@@ -72,5 +72,9 @@ export function describeEvent(e: DomainEvent, look: Lookup): string {
       return `created the board “${e.board.title}”`;
     case "board.changed":
       return `changed the board “${e.board.title}” (${e.ops.join(", ")})`;
+    case "ai.settings_changed":
+      if (e.enabled === true) return "turned AI features on";
+      if (e.enabled === false) return "turned AI features off";
+      return `changed AI settings (${e.changes.join(", ")})`;
   }
 }

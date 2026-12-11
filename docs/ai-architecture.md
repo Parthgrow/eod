@@ -2,8 +2,8 @@
 
 How AI features are built in this app, so every new one reuses the same parts.
 The first feature is the **morning team digest** (what moved yesterday, what's
-blocked, who's on what). Status: **Phase 1 (activity events) is built**;
-phases 2–4 below are the plan.
+blocked, who's on what). Status: **Phases 1–2 are built** (activity events,
+AI core); phases 3–4 below are the plan.
 
 ## Principles
 
@@ -61,12 +61,12 @@ The domain never imports the AI layer.
 |---|---|---|---|
 | Event log | Observer / append-only log | `lib/events/` | ✅ Phase 1 |
 | Context builder ("facts") | Builder, pure functions | `lib/ai/context/` | Phase 3 |
-| `AiFeature` + `FeatureRunner` | Strategy + Template Method | `lib/ai/features/`, `lib/ai/runner.ts` | Phase 2 |
-| `LlmGateway` | Adapter / port, with a fake | `lib/ai/gateway/` | Phase 2 |
-| Artifact store | Repository | `lib/ai/artifacts-store.ts` | Phase 2 |
+| `AiFeature` + `FeatureRunner` | Strategy + Template Method | `lib/ai/feature.ts`, `lib/ai/runner.ts` | ✅ Phase 2 |
+| `LlmGateway` | Adapter / port, with a fake | `lib/ai/gateway/` | ✅ Phase 2 |
+| Artifact store, settings, usage | Repository | `lib/ai/stores.ts` | ✅ Phase 2 |
 | Scheduler + jobs | Command, locked + idempotent | `/api/cron/ai` | Phase 4 |
 | Delivery | Strategy | in-app, email, Slack | Phase 3–4 |
-| Feature registry | Registry / factory | `lib/ai/registry.ts` | Phase 2 |
+| Feature registry | Registry / factory | `lib/ai/index.ts` (`FEATURES`, `createRunner`) | ✅ Phase 2 |
 
 ```
  «interface» AiFeature<Input, Output>
@@ -99,9 +99,31 @@ The domain never imports the AI layer.
 | # | What | Status |
 |---|---|---|
 | 1 | Activity events: stores record events; ticket History tab; MCP `list_activity` | ✅ |
-| 2 | AI core: gateway (+ fake), runner, registry, artifact store, AI settings | next |
-| 3 | Digest: facts builder (unit-tested), `DailyDigest`, `/digest` page, "Generate now" | |
+| 2 | AI core: gateway (+ fake), runner, registry, artifact store, AI settings page | ✅ |
+| 3 | Digest: facts builder (unit-tested), `DailyDigest`, `/digest` page, "Generate now" | next |
 | 4 | Cron + timezone, email, MCP `get_digest`, weekly digest for EOW | |
+
+## How the AI core works (Phase 2)
+
+- **Gateway** (`lib/ai/gateway/`): `getGateway()` picks one per deployment —
+  `AI_ENABLED=false` → off (kill switch); `AI_GATEWAY=fake` → fake (sample
+  output, no cost; for local dev and previews); `ANTHROPIC_API_KEY` set →
+  Claude; otherwise off ("no API key"). The Claude request (`request.ts`): model
+  and effort from `lib/ai/models.ts`, structured output via
+  `betaZodOutputFormat` + `client.beta.messages.parse`, server-side refusal
+  fallbacks (`server-side-fallback-2026-07-01`, `fallbacks: "default"`).
+  Errors map to `AiError` codes: `unavailable`, `budget`, `refused`,
+  `invalid_output`, `rate_limited`, `provider_error`.
+- **Runner** (`lib/ai/runner.ts`): AI off → `disabled`; lock taken → `busy`;
+  stored output and not forced → `cached`; otherwise gather → skip? →
+  budget check → model → `check()` → save. Any failure → the feature's
+  `fallback()` output, saved with the error code. Ports (storage, settings,
+  usage, locks, gateway, clock) are injected, so `tests/ai.test.ts` runs it in
+  memory.
+- **Settings page** `/settings/ai` (`GET/PATCH /api/ai/settings`, permission
+  `ai.manage`): on/off with a plain statement of what is sent, time zone,
+  digest hour, monthly budget, this month's estimated usage, and whether the
+  server has a key.
 
 ## Adding a future AI feature
 
