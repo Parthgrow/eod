@@ -21,9 +21,14 @@ export default async function SettingsPage() {
             <h1 className="text-lg font-medium text-black dark:text-zinc-50">Connect Claude</h1>
             {org && <p className="text-xs text-zinc-500">{org.name}</p>}
           </div>
-          <Link href="/" className="text-sm text-zinc-500 hover:text-black dark:hover:text-white">
-            Back
-          </Link>
+          <div className="flex items-center gap-4 text-sm">
+            <Link href="/settings/ai" className="text-zinc-500 hover:text-black dark:hover:text-white">
+              AI settings
+            </Link>
+            <Link href="/" className="text-zinc-500 hover:text-black dark:hover:text-white">
+              Back
+            </Link>
+          </div>
         </div>
         <SettingsView
           origin={origin}

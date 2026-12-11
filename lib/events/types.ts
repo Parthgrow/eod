@@ -52,6 +52,7 @@ export type DomainEvent = Base &
     | { type: "eod.saved"; date: string; created: boolean }
     | { type: "board.created"; board: BoardRef }
     | { type: "board.changed"; board: BoardRef; ops: string[] }
+    | { type: "ai.settings_changed"; changes: string[]; enabled?: boolean }
   );
 
 export type EventType = DomainEvent["type"];

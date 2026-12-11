@@ -7,7 +7,7 @@ builders themselves live in `lib/kv-keys.ts`.
 > **Sessions are not in KV.** A signed JWT (`eod_session`, an httpOnly cookie)
 > carries `{ userId, email, orgId }`. See `lib/session.ts`.
 
-_Last updated: 2026-12-10 (activity events)_
+_Last updated: 2026-12-11 (AI core: settings, outputs, usage)_
 
 ## Conventions
 
@@ -224,6 +224,28 @@ Rules:
 - Message / payload edits and deletes aren't recorded (noise); add them if a
   feature needs them.
 
+## AI
+
+Per-workspace AI settings, stored AI outputs ("artifacts"), and a usage tally
+(`lib/ai/`, design in `docs/ai-architecture.md`).
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `org:{orgId}:ai:settings` | hash | `{ enabled, timezone, digestHour, monthlyBudgetUsd }` | AI on/off (**off by default**), the workspace's time zone and digest hour (default `Asia/Kolkata`, 9), monthly budget (default $10) |
+| `org:{orgId}:ai:artifact:{feature}:{periodKey}` | json | `Artifact` (`lib/ai/feature.ts`): `{ feature, period, status: ok \| fallback \| skipped, output, error?, model?, usage?, costUsd?, promptVersion, inputHash, trigger, requestedBy?, createdAt, durationMs }` | One feature's output for one period (e.g. `digest.daily` for `2026-12-10`) |
+| `org:{orgId}:ai:artifacts:{feature}` | zset | member `periodKey`, score = period start (ms) | Index of a feature's outputs, newest last |
+| `org:{orgId}:ai:usage:{YYYY-MM}` | hash | `calls`, `inputTokens`, `outputTokens`, `costMicros`, and `{feature}:calls` / `{feature}:costMicros` | Estimated model spend per UTC month (list prices); the budget check reads it. 400-day expiry |
+| `ai:lock:{orgId}:{feature}:{periodKey}` | string (5 min TTL) | random token | Held while one feature runs for one workspace + period, so it never runs twice at once |
+
+Rules:
+- AI features run only when the workspace has AI **on**. Turning it on or off
+  is recorded as an `ai.settings_changed` activity event.
+- Every output is stored with its status. `fallback` (no API key, over budget,
+  refused, invalid answer, provider error — the reason is in `error.code`) and
+  `skipped` (nothing to summarise) outputs are built from the facts without a
+  model, so a feature always has something to show.
+- Re-running a feature for a period returns the stored output unless forced.
+
 ## Projects
 
 Normalized entities that tickets reference by id (from `project` fields, e.g. the general board's Project).
@@ -298,6 +320,7 @@ Organization  ─ org:{orgId}
    ├─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
    │                                 (authored per-user, indexed at the org)
    ├─ events ───────< Event          org:{orgId}:events:{day}  (+ per-ticket history)
+   ├─ ai ───────────< AI output      org:{orgId}:ai:artifact:{feature}:{period}  (+ settings, usage)
    └─ eow_index ────< EOW Entry      eod:user:{userId}:eow:{weekKey}
                                      (agent-written, rolls up that week's EOD entries)
 ```

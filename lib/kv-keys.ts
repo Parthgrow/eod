@@ -133,6 +133,28 @@ export function orgEventsDayKey(orgId: string, day: string): string {
   return `org:${orgId}:events:${day}`; // zset — member DomainEvent (json), score = at (ms)
 }
 
+// AI (lib/ai). Settings per workspace; one stored output ("artifact") per
+// feature + period; a usage tally per month; a short lock per running job.
+export function aiSettingsKey(orgId: string): string {
+  return `org:${orgId}:ai:settings`; // hash — AiSettings (lib/ai/settings.ts)
+}
+
+export function aiArtifactKey(orgId: string, feature: string, periodKey: string): string {
+  return `org:${orgId}:ai:artifact:${feature}:${periodKey}`; // json — Artifact (lib/ai/feature.ts)
+}
+
+export function aiArtifactIndexKey(orgId: string, feature: string): string {
+  return `org:${orgId}:ai:artifacts:${feature}`; // zset — periodKey, score = period start (ms)
+}
+
+export function aiUsageKey(orgId: string, month: string): string {
+  return `org:${orgId}:ai:usage:${month}`; // hash — calls, inputTokens, outputTokens, costMicros (+ per feature)
+}
+
+export function aiLockKey(lockId: string): string {
+  return `ai:lock:${lockId}`; // string, TTL — held while one feature runs for one org + period
+}
+
 // A ticket's own history, newest first, capped. Keyed by ticket id only (not
 // board), so it survives the ticket being moved to another board later.
 export function ticketHistoryKey(orgId: string, ticketId: string): string {

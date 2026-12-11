@@ -6,13 +6,16 @@
 
 import type { MemberRole } from "@/lib/org";
 
-export type Action = "board.create" | "board.edit" | "board.archive" | "board.reorder";
+export type Action = "board.create" | "board.edit" | "board.archive" | "board.reorder" | "ai.manage";
 
 const POLICY: Record<Action, readonly MemberRole[]> = {
   "board.create": ["member", "admin"],
   "board.edit": ["member", "admin"],
   "board.archive": ["member", "admin"],
   "board.reorder": ["member", "admin"],
+  // Turning AI on sends workspace data to the model provider; a likely first
+  // candidate for admin-only.
+  "ai.manage": ["member", "admin"],
 };
 
 export function roleCan(role: MemberRole | null, action: Action): boolean {

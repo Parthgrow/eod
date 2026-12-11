@@ -30,6 +30,18 @@ Change a board's name, URL, ticket prefix, columns and fields from **Settings** 
 
 **LOS & CRM** tracks work on the LOS instances that share one codebase. Each card can be tagged with one or more LOS (a tags field). The defaults are `Richpay`, `Richman` and `Kuberloan`; add more with **+ New** in any tag picker. Filter the board by one or more LOS with the chips above the columns.
 
+## AI features
+
+AI is **off by default** for each workspace; turn it on in **AI settings** (`/settings/ai`), where you also set the time zone, the hour the morning digest is ready, and a monthly budget. Design: `docs/ai-architecture.md`.
+
+Server environment variables:
+
+| Variable | Effect |
+|---|---|
+| `ANTHROPIC_API_KEY` | Enables Claude (model `claude-opus-5-5`). Without it, AI features show their non-AI version. Set it in Vercel → Settings → Environment Variables (and in `.env` locally, which is git-ignored). |
+| `AI_GATEWAY=fake` | Local development / previews: a fake model that returns sample output and costs nothing. |
+| `AI_ENABLED=false` | Kill switch: no model calls for the whole deployment. |
+
 ## MCP server (connect Claude)
 
 The app ships an [MCP](https://modelcontextprotocol.io) server so Claude (Claude Code, claude.ai, and the desktop and mobile apps) can read and change your workspace's data with tools:
