@@ -1,6 +1,8 @@
 import "server-only";
 import { kv } from "@vercel/kv";
 import { entryKey, entryIndexKey, orgEntryIndexKey } from "@/lib/kv-keys";
+import { recordEvent } from "@/lib/events/log";
+import type { Via } from "@/lib/events/types";
 
 export type EodEntry = {
   userId: string;
@@ -32,7 +34,7 @@ export function isValidDateKey(date: string): boolean {
 
 // The author of an entry. Always comes from the caller's session / user record,
 // never from request input.
-export type EodAuthor = { userId: string; email: string; orgId: string };
+export type EodAuthor = { userId: string; email: string; orgId: string; via?: Via };
 
 export async function getEntry(userId: string, date: string): Promise<EodEntry | null> {
   return (await kv.get<EodEntry>(entryKey(userId, date))) ?? null;
@@ -90,6 +92,7 @@ export async function saveEntry(
     // Add to the org-wide feed so the whole team sees it.
     kv.zadd(orgEntryIndexKey(author.orgId), { score, member: `${date}#${author.userId}` }),
   ]);
+  await recordEvent(author.orgId, author, { type: "eod.saved", date, created: !existing });
 
   return { entry };
 }

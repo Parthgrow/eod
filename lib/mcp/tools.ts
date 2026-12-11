@@ -29,9 +29,13 @@ import {
   getTicketIdByNumber,
   listTickets,
   removeTicket,
+  ticketNumbers,
   updateTicket,
   type TicketEdits,
 } from "@/lib/tickets-store";
+import { listOrgEvents } from "@/lib/events/log";
+import { describeEvent, type Lookup } from "@/lib/events/describe";
+import type { DomainEvent } from "@/lib/events/types";
 import { fieldList, fieldValue, toClientPayload, toClientTicket, type Tag, type Ticket } from "@/lib/tickets";
 import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type TagField } from "@/lib/tags-store";
 
@@ -43,13 +47,14 @@ import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type Tag
 // Boards differ per workspace, so nothing here hard-codes a board: tools look
 // boards up in the caller's org and agents learn them from list_boards.
 
-export const MCP_SERVER_INFO = { name: "eod", version: "1.3.0" } as const;
+export const MCP_SERVER_INFO = { name: "eod", version: "1.4.0" } as const;
 
 export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspace.
 - Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template; update_board changes columns, fields and settings.
 - Besides title, description, status, priority (p1/p2/p3) and assignee, a ticket has its board's own fields. Pass them in \`fields\`, keyed by field id or label (see list_boards).
 - Tags fields (e.g. "LOS" on the los board) take a list of tag names; call list_tags for the names.
 - Tickets are referenced by their human id (e.g. SUP-42); a raw ticket uuid also works if you pass its board.
+- list_activity shows what happened recently (moves, edits, EODs), with who did it.
 - Dates are YYYY-MM-DD (UTC calendar day). "Today" is the current UTC day.
 - Everything is scoped to the user's workspace; teammates see the same tickets, projects and EOD feed.`;
 
@@ -250,6 +255,50 @@ function present(board: Board, ticket: Ticket, l: Lookups) {
   };
 }
 
+// Turns events into lines an agent can read: when, who, through which door,
+// which ticket (by human id), and what happened.
+async function presentEvents(orgId: string, events: DomainEvent[]) {
+  const [boards, members, projects] = await Promise.all([listBoards(orgId), listMembers(orgId), listProjects(orgId)]);
+  const boardIds = [...new Set(events.flatMap((e) => ("ticket" in e ? [e.ticket.boardId] : [])))];
+  const [tagsByBoard, numbersByBoard] = await Promise.all([
+    Promise.all(boardIds.map(async (id) => {
+      const b = boards.find((x) => x.id === id);
+      return [id, b ? await listBoardTags(orgId, b) : {}] as const;
+    })).then((e) => new Map(e)),
+    Promise.all(boardIds.map(async (id) => [id, await ticketNumbers(orgId, id)] as const)).then((e) => new Map(e)),
+  ]);
+  const boardById = (id: string) => boards.find((b) => b.id === id);
+  const look: Lookup = {
+    board: boardById,
+    member: (id) => members.find((m) => m.userId === id)?.email,
+    project: (id) => projects.find((p) => p.id === id)?.name,
+    tag: (fieldId, tagId) => {
+      for (const tags of tagsByBoard.values()) {
+        const hit = tags[fieldId]?.find((t) => t.id === tagId);
+        if (hit) return hit.name;
+      }
+      return undefined;
+    },
+  };
+  return events.map((e) => {
+    let ticket: string | undefined;
+    if ("ticket" in e) {
+      const board = boardById(e.ticket.boardId);
+      const n = numbersByBoard.get(e.ticket.boardId)?.get(e.ticket.id);
+      ticket = board && n ? `${board.prefix}-${n}` : e.ticket.title;
+    }
+    return {
+      at: new Date(e.at).toISOString(),
+      who: look.member(e.actor.userId) ?? e.actor.userId,
+      via: e.actor.via,
+      type: e.type,
+      ...(ticket ? { ticket } : {}),
+      ...("ticket" in e ? { title: e.ticket.title } : {}),
+      text: describeEvent(e, look),
+    };
+  });
+}
+
 function presentEntry(e: EodEntry) {
   return { date: e.date, author: e.authorEmail, content: e.content, createdAt: e.createdAt, updatedAt: e.updatedAt };
 }
@@ -387,7 +436,7 @@ export function registerTools(server: McpServer, userId: string): void {
     },
     handler(userId, "create_board", async (args, me) => {
       if (!(await can(me, "board.create"))) throw new ToolError("You don't have permission to create boards.");
-      const result = await createBoard(me.orgId, args, me.userId);
+      const result = await createBoard(me.orgId, args, { userId: me.userId, via: "mcp" });
       if ("error" in result) throw new ToolError(result.error);
       return ok(presentBoard(result));
     })
@@ -452,7 +501,7 @@ export function registerTools(server: McpServer, userId: string): void {
       for (const action of new Set(ops.map(opAction))) {
         if (!(await can(me, action))) throw new ToolError("You don't have permission to change this board.");
       }
-      const result = await updateBoard(me.orgId, board.id, ops, undefined);
+      const result = await updateBoard(me.orgId, board.id, ops, undefined, { userId: me.userId, via: "mcp" });
       if ("error" in result) throw new ToolError(result.error);
       return ok({ ...presentBoard(result), archived: !!result.archivedAt, archivedFields: result.fields.filter((f) => f.archivedAt).map((f) => ({ id: f.id, label: f.label })) });
     })
@@ -550,7 +599,7 @@ export function registerTools(server: McpServer, userId: string): void {
     {
       title: "Get ticket",
       description:
-        "Returns one ticket with all its fields, plus its conversation messages and API payloads (on boards that have them).",
+        "Returns one ticket with all its fields, its conversation messages and API payloads (on boards that have them), and its recent history (newest first).",
       inputSchema: ticketRef,
       annotations: READ,
     },
@@ -561,6 +610,7 @@ export function registerTools(server: McpServer, userId: string): void {
         ...present(board, ticket, l),
         messages: detail?.messages ?? [],
         payloads: (detail?.payloads ?? []).map(toClientPayload),
+        history: await presentEvents(me.orgId, (detail?.history ?? []).slice(0, 20)),
       });
     })
   );
@@ -600,7 +650,7 @@ export function registerTools(server: McpServer, userId: string): void {
         input.assigneeId = args.assignee.trim().toLowerCase() === "me" ? me.userId : resolveMember(l.members, args.assignee).userId;
       }
 
-      const result = await createTicket(me.orgId, board, input, me.userId);
+      const result = await createTicket(me.orgId, board, input, { userId: me.userId, via: "mcp" });
       if ("error" in result) throw new ToolError(result.error);
       return ok(present(board, result, await lookups(me.orgId, board)));
     })
@@ -646,7 +696,7 @@ export function registerTools(server: McpServer, userId: string): void {
         edits.fields = fields;
       }
 
-      const result = await updateTicket(me.orgId, board, ticket.id, edits, me.userId);
+      const result = await updateTicket(me.orgId, board, ticket.id, edits, { userId: me.userId, via: "mcp" });
       if (result === null) throw new ToolError(`Ticket ${args.ticket} not found.`);
       if ("error" in result) throw new ToolError(result.error);
 
@@ -672,7 +722,7 @@ export function registerTools(server: McpServer, userId: string): void {
     handler(userId, "delete_ticket", async (args, me) => {
       if (args.confirm !== true) throw new ToolError("Pass confirm: true to delete.");
       const { board, ticket } = await resolveTicket(me.orgId, args.ticket, args.board);
-      const removed = await removeTicket(me.orgId, board.id, ticket.id);
+      const removed = await removeTicket(me.orgId, board.id, ticket.id, { userId: me.userId, via: "mcp" });
       if (!removed) throw new ToolError(`Ticket ${args.ticket} not found.`);
       return ok({ deleted: ticketLabel(board, ticket) || ticket.id, title: ticket.title });
     })
@@ -696,6 +746,7 @@ export function registerTools(server: McpServer, userId: string): void {
       const result = await addMessage(me.orgId, board, ticket.id, { kind: args.kind, body: args.body }, {
         userId: me.userId,
         email: me.email,
+        via: "mcp",
       });
       if (result === null) throw new ToolError(`Ticket ${args.ticket} not found.`);
       if ("error" in result) throw new ToolError(result.error);
@@ -729,11 +780,50 @@ export function registerTools(server: McpServer, userId: string): void {
           request: { body: args.request_body, method: args.request_method, url: args.request_url },
           response: { body: args.response_body, status: args.response_status },
         },
-        me.userId
+        { userId: me.userId, via: "mcp" }
       );
       if (result === null) throw new ToolError(`Ticket ${args.ticket} not found.`);
       if ("error" in result) throw new ToolError(result.error);
       return ok({ ticket: ticketLabel(board, ticket), payload: toClientPayload(result.payload), payloadCount: result.count });
+    })
+  );
+
+  server.registerTool(
+    "list_activity",
+    {
+      title: "List activity",
+      description:
+        "What happened in the workspace: ticket created / moved / assigned / edited / deleted, messages and payloads added, EODs saved, boards changed — oldest first, with who did it and whether via the app (web) or an agent (mcp). Defaults to the last 24 hours. Activity is recorded from when this feature shipped onward.",
+      inputSchema: {
+        hours: z.number().int().min(1).max(24 * 31).optional().describe("Look back this many hours from now. Default 24."),
+        date: dateSchema.optional().describe("Instead of `hours`: one UTC day, YYYY-MM-DD."),
+        board: z.string().optional().describe("Only this board's ticket activity (slug)."),
+        types: z.array(z.string()).optional().describe('Only these event types, e.g. ["ticket.status_changed"].'),
+        limit: z.number().int().min(1).max(500).optional().describe("Max events (most recent kept). Default 200."),
+      },
+      annotations: READ,
+    },
+    handler(userId, "list_activity", async (args, me) => {
+      const now = Date.now();
+      const [from, to] = args.date
+        ? [Date.parse(`${args.date}T00:00:00.000Z`), Date.parse(`${args.date}T00:00:00.000Z`) + 24 * 60 * 60 * 1000]
+        : [now - (args.hours ?? 24) * 60 * 60 * 1000, now + 1];
+      let events = await listOrgEvents(me.orgId, from, to);
+      if (args.board) {
+        const board = await boardOrThrow(me.orgId, args.board);
+        events = events.filter((e) => "ticket" in e && e.ticket.boardId === board.id);
+      }
+      if (args.types?.length) events = events.filter((e) => args.types!.includes(e.type));
+      const limit = args.limit ?? 200;
+      const total = events.length;
+      events = events.slice(-limit);
+      return ok({
+        from: new Date(from).toISOString(),
+        to: new Date(Math.min(to, now)).toISOString(),
+        total,
+        returned: events.length,
+        events: await presentEvents(me.orgId, events),
+      });
     })
   );
 
@@ -889,7 +979,7 @@ export function registerTools(server: McpServer, userId: string): void {
       annotations: WRITE,
     },
     handler(userId, "save_eod", async (args, me) => {
-      const result = await saveEntry(me, { content: args.content, date: args.date, append: args.append });
+      const result = await saveEntry({ ...me, via: "mcp" }, { content: args.content, date: args.date, append: args.append });
       if ("error" in result) throw new ToolError(result.error);
       return ok({ saved: true, entry: presentEntry(result.entry) });
     })

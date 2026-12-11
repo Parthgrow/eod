@@ -21,7 +21,7 @@ export async function POST(request: Request, { params }: Params) {
   const input = await readJson(request);
   if (!input) return Response.json({ error: "Invalid request body." }, { status: 400 });
 
-  const result = await createTicket(ctx.session.orgId, ctx.board, input, ctx.session.userId);
+  const result = await createTicket(ctx.session.orgId, ctx.board, input, { userId: ctx.session.userId });
   if ("error" in result) return storeError(result);
   return Response.json({ ticket: toClientTicket(result) });
 }

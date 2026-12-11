@@ -126,3 +126,15 @@ export function eowIndexKey(userId: string): string {
 export function orgEowIndexKey(orgId: string): string {
   return `org:${orgId}:eow_index`;
 }
+
+// Activity events (lib/events). One sorted set per org per UTC day, scored by
+// time, so "everything since yesterday 9:00 IST" is a range read over 1–2 keys.
+export function orgEventsDayKey(orgId: string, day: string): string {
+  return `org:${orgId}:events:${day}`; // zset — member DomainEvent (json), score = at (ms)
+}
+
+// A ticket's own history, newest first, capped. Keyed by ticket id only (not
+// board), so it survives the ticket being moved to another board later.
+export function ticketHistoryKey(orgId: string, ticketId: string): string {
+  return `org:${orgId}:ticket:${ticketId}:history`; // list — DomainEvent (json), newest first
+}

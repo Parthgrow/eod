@@ -7,7 +7,7 @@ builders themselves live in `lib/kv-keys.ts`.
 > **Sessions are not in KV.** A signed JWT (`eod_session`, an httpOnly cookie)
 > carries `{ userId, email, orgId }`. See `lib/session.ts`.
 
-_Last updated: 2026-12-07 (boards stored per org; ticket `fields`)_
+_Last updated: 2026-12-10 (activity events)_
 
 ## Conventions
 
@@ -190,6 +190,40 @@ atomically. Limits: 200 messages / 50 payloads per ticket, 100KB per payload
 body. Messages are author-only edit/delete; payloads can be edited by any org
 member. Deleting a ticket deletes its messages, payloads, number and counters.
 
+## Activity events
+
+An append-only record of what happened (`lib/events/`): ticket created /
+moved / assigned / priority / title-description edits / field changes /
+deleted, messages and payloads added, EODs saved, boards created and changed.
+It is an **audit trail, not the source of truth** — tickets, boards and EODs
+keep their own keys. It powers the ticket **History** tab, the
+`list_activity` MCP tool, and AI features that need "what happened yesterday"
+(the daily digest first).
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `org:{orgId}:events:{YYYY-MM-DD}` | zset | member `DomainEvent` (json), score = `at` (ms) | Everything in one org on one UTC day. 90-day expiry. Time-range reads cover 1–2 keys |
+| `org:{orgId}:ticket:{ticketId}:history` | list | `DomainEvent` (json), newest first, capped at 200 | One ticket's history. Keyed by ticket id only, so it survives a future move between boards. Expires 30 days after the ticket is deleted |
+
+Every event: `{ id, v: 1, at, orgId, actor: { userId, via: "web" | "mcp" | "system" }, type, … }`.
+`via` says whether a person in the app or an agent over MCP made the change.
+Ticket events carry `ticket: { id, boardId, title }` (the title at the time),
+and status events also the column names at the time (`fromLabel` / `toLabel`),
+so history stays readable after renames, column removals and deletions.
+
+Rules:
+- **Written by the stores, after the change is saved** (`tickets-store`,
+  `boards-store`, `eod`), in one pipelined KV request. Routes and MCP tools
+  can't forget to log, and every path is covered.
+- **Best-effort:** if recording fails, the error is logged and the change still
+  succeeds.
+- **Shape is a contract:** new event types and optional fields can be added;
+  an existing field's meaning never changes (bump `v` instead).
+- **Recorded from the deploy onward.** There is no history before that; older
+  tickets simply have an empty History until they change.
+- Message / payload edits and deletes aren't recorded (noise); add them if a
+  feature needs them.
+
 ## Projects
 
 Normalized entities that tickets reference by id (from `project` fields, e.g. the general board's Project).
@@ -263,6 +297,7 @@ Organization  ─ org:{orgId}
    ├─ projects ─────< Project        org:{orgId}:project:{id}   (ticket.fields[projectField] →)
    ├─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
    │                                 (authored per-user, indexed at the org)
+   ├─ events ───────< Event          org:{orgId}:events:{day}  (+ per-ticket history)
    └─ eow_index ────< EOW Entry      eod:user:{userId}:eow:{weekKey}
                                      (agent-written, rolls up that week's EOD entries)
 ```
