@@ -9,6 +9,7 @@ import { toClientTicket } from "@/lib/tickets";
 import { listMembers } from "@/lib/org-store";
 import { listProjects } from "@/lib/projects-store";
 import { listBoardTags } from "@/lib/tags-store";
+import { listHighlights } from "@/lib/highlights-store";
 import Board from "@/app/board/[slug]/Board";
 import BoardTabs from "@/app/board/BoardTabs";
 
@@ -35,11 +36,12 @@ export default async function BoardPage({
   const permissions = boardPermissions(role);
   if (!board || board.archivedAt) notFound();
 
-  const [tickets, members, projects, tags] = await Promise.all([
+  const [tickets, members, projects, tags, highlights] = await Promise.all([
     listTickets(session.orgId, board),
     listMembers(session.orgId), // for member pickers + card resolution
     listProjects(session.orgId), // for project pickers + card resolution
     listBoardTags(session.orgId, board), // each tags field's list, by field id
+    listHighlights(session.orgId, board.id, session.userId), // this user's highlighted cards only
   ]);
 
   return (
@@ -66,6 +68,7 @@ export default async function BoardPage({
           )}
           currentUserId={session.userId}
           initialOpenNumber={initialOpenNumber}
+          initialHighlights={highlights}
         />
       </main>
     </div>

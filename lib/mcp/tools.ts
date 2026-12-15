@@ -38,6 +38,8 @@ import { describeEvent, type Lookup } from "@/lib/events/describe";
 import type { DomainEvent } from "@/lib/events/types";
 import { fieldList, fieldValue, toClientPayload, toClientTicket, type Tag, type Ticket } from "@/lib/tickets";
 import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type TagField } from "@/lib/tags-store";
+import { listHighlights, setHighlight } from "@/lib/highlights-store";
+import { MAX_HIGHLIGHTS_PER_BOARD } from "@/lib/highlights";
 
 // The EOD app's MCP tools. Transport-agnostic: the stdio script and the HTTP
 // route both build an McpServer and call registerTools(server, userId).
@@ -47,7 +49,7 @@ import { createTag, listBoardTags, listTags, resolveTagField, tagIdFor, type Tag
 // Boards differ per workspace, so nothing here hard-codes a board: tools look
 // boards up in the caller's org and agents learn them from list_boards.
 
-export const MCP_SERVER_INFO = { name: "eod", version: "1.4.0" } as const;
+export const MCP_SERVER_INFO = { name: "eod", version: "1.5.0" } as const;
 
 export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspace.
 - Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template; update_board changes columns, fields and settings.
@@ -55,6 +57,7 @@ export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates
 - Tags fields (e.g. "LOS" on the los board) take a list of tag names; call list_tags for the names.
 - Tickets are referenced by their human id (e.g. SUP-42); a raw ticket uuid also works if you pass its board.
 - list_activity shows what happened recently (moves, edits, EODs), with who did it.
+- highlight_ticket marks a card as highlighted for the user only (at most 10 per board); list_tickets with highlighted: true lists them.
 - Dates are YYYY-MM-DD (UTC calendar day). "Today" is the current UTC day.
 - Everything is scoped to the user's workspace; teammates see the same tickets, projects and EOD feed.`;
 
@@ -530,6 +533,10 @@ export function registerTools(server: McpServer, userId: string): void {
           .describe("Only tickets with ANY of these tags (names or ids), in the board's first tags field unless tag_field is given."),
         tag_field: z.string().optional().describe("Which tags field `tags` filters on (id or label)."),
         query: z.string().optional().describe("Case-insensitive text match on title and description."),
+        highlighted: z
+          .boolean()
+          .optional()
+          .describe("true: only the cards you highlighted on this board; false: only the ones you didn't. Highlights are personal."),
         limit: z.number().int().min(1).max(200).optional().describe("Max tickets to return. Default 50."),
       },
       annotations: READ,
@@ -572,6 +579,10 @@ export function registerTools(server: McpServer, userId: string): void {
         });
         filtered = filtered.filter((t) => fieldList(t, field).some((id) => ids.includes(id)));
       }
+      if (args.highlighted !== undefined) {
+        const mine = new Set(await listHighlights(me.orgId, board.id, me.userId));
+        filtered = filtered.filter((t) => mine.has(t.id) === args.highlighted);
+      }
       if (args.query) {
         const q = args.query.toLowerCase();
         filtered = filtered.filter(
@@ -605,9 +616,14 @@ export function registerTools(server: McpServer, userId: string): void {
     },
     handler(userId, "get_ticket", async (args, me) => {
       const { board, ticket } = await resolveTicket(me.orgId, args.ticket, args.board);
-      const [detail, l] = await Promise.all([getTicketDetail(me.orgId, board, ticket.id), lookups(me.orgId, board)]);
+      const [detail, l, mine] = await Promise.all([
+        getTicketDetail(me.orgId, board, ticket.id),
+        lookups(me.orgId, board),
+        listHighlights(me.orgId, board.id, me.userId),
+      ]);
       return ok({
         ...present(board, ticket, l),
+        highlighted: mine.includes(ticket.id),
         messages: detail?.messages ?? [],
         payloads: (detail?.payloads ?? []).map(toClientPayload),
         history: await presentEvents(me.orgId, (detail?.history ?? []).slice(0, 20)),
@@ -725,6 +741,35 @@ export function registerTools(server: McpServer, userId: string): void {
       const removed = await removeTicket(me.orgId, board.id, ticket.id, { userId: me.userId, via: "mcp" });
       if (!removed) throw new ToolError(`Ticket ${args.ticket} not found.`);
       return ok({ deleted: ticketLabel(board, ticket) || ticket.id, title: ticket.title });
+    })
+  );
+
+  server.registerTool(
+    "highlight_ticket",
+    {
+      title: "Highlight ticket",
+      description: `Highlights a card on its board for you only (teammates don't see it), or removes the highlight with highlighted: false. At most ${MAX_HIGHLIGHTS_PER_BOARD} per board: unhighlight one first when full. Returns your highlighted cards on that board, oldest first.`,
+      inputSchema: {
+        ...ticketRef,
+        highlighted: z.boolean().optional().describe("true (default) to highlight, false to remove the highlight."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    handler(userId, "highlight_ticket", async (args, me) => {
+      const { board, ticket } = await resolveTicket(me.orgId, args.ticket, args.board);
+      const result = await setHighlight(me.orgId, board.id, me.userId, ticket.id, args.highlighted ?? true);
+      if (result === null) throw new ToolError(`Ticket ${args.ticket} not found.`);
+      if ("error" in result) throw new ToolError(result.error);
+
+      const byId = new Map((await listTickets(me.orgId, board)).map((t) => [t.id, t]));
+      return ok({
+        board: board.slug,
+        max: MAX_HIGHLIGHTS_PER_BOARD,
+        highlighted: result.highlighted.flatMap((id) => {
+          const t = byId.get(id);
+          return t ? [{ id: ticketLabel(board, t) || t.id, title: t.title }] : [];
+        }),
+      });
     })
   );
 

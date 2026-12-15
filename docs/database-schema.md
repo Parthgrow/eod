@@ -132,6 +132,7 @@ A **ticket** is the atomic card; it lives on one board, scoped to the org.
 | `org:{orgId}:board:{boardId}:ticket:{id}:payloads` | hash | `payloadId → { id, ticketId, request: { body, method?, url? }, response: { body, status? }, createdBy, createdAt, updatedAt? }` | API request/response pairs (sorted by `createdAt` in the app) |
 | `org:{orgId}:board:{boardId}:tags` | hash | `tagId → { id, name, createdAt, createdBy? }` | Tag list of the LOS board's original tags field (field id `tags`) |
 | `org:{orgId}:board:{boardId}:field:{fieldId}:tags` | hash | same as above | Tag list of any other tags field |
+| `org:{orgId}:board:{boardId}:highlights:{userId}` | zset | member `ticketId`, score = highlighted-at (ms) | One user's highlighted cards on the board: at most 10, personal (teammates never see them, the ticket JSON never changes), ids of deleted tickets pruned on read |
 
 Properties on a ticket:
 - **`title`** — required, editable.
