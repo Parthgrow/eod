@@ -160,3 +160,9 @@ export function aiLockKey(lockId: string): string {
 export function ticketHistoryKey(orgId: string, ticketId: string): string {
   return `org:${orgId}:ticket:${ticketId}:history`; // list — DomainEvent (json), newest first
 }
+
+// Highlighted cards (lib/highlights-store.ts). Personal: one set per user per
+// board, at most MAX_HIGHLIGHTS_PER_BOARD. Never part of the ticket JSON.
+export function boardHighlightsKey(orgId: string, boardId: string, userId: string): string {
+  return `org:${orgId}:board:${boardId}:highlights:${userId}`; // zset — ticketId, score = highlighted at (ms)
+}

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { activeFields, PRIORITIES, tagFields, ticketLabel, type Board as BoardDef } from "@/lib/boards";
 import { fieldList, fieldText, isBlank, type FieldValue, type Ticket } from "@/lib/tickets";
+import { HIGHLIGHT_LIMIT_MESSAGE, MAX_HIGHLIGHTS_PER_BOARD } from "@/lib/highlights";
 import TicketPanel from "@/app/board/[slug]/TicketPanel";
 import { TagChip, type TagOption } from "@/app/board/[slug]/Tags";
 import {
@@ -53,6 +54,7 @@ export default function Board({
   tags,
   currentUserId,
   initialOpenNumber,
+  initialHighlights = [],
 }: {
   board: BoardDef;
   initial: Ticket[];
@@ -61,9 +63,18 @@ export default function Board({
   tags: Record<string, TagOption[]>; // each tags field's list, by field id
   currentUserId: string;
   initialOpenNumber?: number; // from ?ticket=SUP-42, opens that ticket's panel
+  initialHighlights?: string[]; // this user's highlighted ticket ids, oldest first
 }) {
   const [items, setItems] = useState(initial);
   const [busy, setBusy] = useState<Set<string>>(new Set());
+
+  // Highlighted cards are personal to the signed-in user (at most 10 per board).
+  // Only ids still on the board count, so deleting a card frees its slot at once.
+  const [highlighted, setHighlighted] = useState<string[]>(initialHighlights);
+  const [highlightError, setHighlightError] = useState<string | null>(null);
+  const liveHighlights = highlighted.filter((id) => items.some((t) => t.id === id));
+  const highlightedSet = new Set(liveHighlights);
+  const highlightsFull = liveHighlights.length >= MAX_HIGHLIGHTS_PER_BOARD;
 
   const [openId, setOpenId] = useState<string | null>(
     () => (initialOpenNumber ? initial.find((t) => t.number === initialOpenNumber)?.id : undefined) ?? null
@@ -265,6 +276,29 @@ export default function Board({
     return body.error ?? "Couldn't save, try again.";
   }
 
+  async function toggleHighlight(ticket: Ticket, on: boolean) {
+    if (on && highlightsFull) {
+      setHighlightError(HIGHLIGHT_LIMIT_MESSAGE);
+      return;
+    }
+    setHighlightError(null);
+    setHighlighted((prev) => (on ? [...prev.filter((id) => id !== ticket.id), ticket.id] : prev.filter((id) => id !== ticket.id)));
+
+    const res = await fetch(`/api/board/${board.slug}/tickets/${ticket.id}/highlight`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ highlighted: on }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { highlighted?: string[]; error?: string };
+    if (res.ok && body.highlighted) {
+      setHighlighted(body.highlighted);
+      return;
+    }
+    // Undo just this card's change; other toggles in flight keep theirs.
+    setHighlighted((prev) => (on ? prev.filter((id) => id !== ticket.id) : [...prev, ticket.id]));
+    setHighlightError(body.error ?? "Couldn't update the highlight, try again.");
+  }
+
   async function remove(ticket: Ticket) {
     setBusyId(ticket.id, true);
     const res = await fetch(`/api/board/${board.slug}/tickets/${ticket.id}`, { method: "DELETE" });
@@ -387,6 +421,16 @@ export default function Board({
         );
       })}
 
+      {(liveHighlights.length > 0 || highlightError) && (
+        <div className="flex flex-wrap items-center gap-3 text-xs" aria-live="polite">
+          <span className="rounded-full border border-amber-300 bg-amber-100 px-3 py-1 font-medium text-amber-800 dark:border-amber-500/60 dark:bg-amber-900/40 dark:text-amber-200">
+            {liveHighlights.length} of {MAX_HIGHLIGHTS_PER_BOARD} highlighted
+          </span>
+          <span className="text-zinc-500">Only you see your highlights.</span>
+          {highlightError && <span className="text-red-600 dark:text-red-400">{highlightError}</span>}
+        </div>
+      )}
+
       <div className="flex gap-4 overflow-x-auto pb-4">
         {board.columns.map((col, colIdx) => {
           const cards = visible.filter((t) => t.status === col.id);
@@ -405,6 +449,9 @@ export default function Board({
                     ctx={ctx}
                     tagMaps={tagMaps}
                     busy={busy.has(ticket.id)}
+                    highlighted={highlightedSet.has(ticket.id)}
+                    highlightLocked={highlightsFull && !highlightedSet.has(ticket.id)}
+                    onHighlight={toggleHighlight}
                     canLeft={colIdx > 0}
                     canRight={colIdx < board.columns.length - 1}
                     onMove={move}
@@ -469,6 +516,9 @@ function Card({
   ctx,
   tagMaps,
   busy,
+  highlighted,
+  highlightLocked,
+  onHighlight,
   canLeft,
   canRight,
   onMove,
@@ -481,6 +531,9 @@ function Card({
   ctx: FieldContext;
   tagMaps: Record<string, Map<string, TagOption>>;
   busy: boolean;
+  highlighted: boolean;
+  highlightLocked: boolean; // the user already has the maximum and this card isn't one of them
+  onHighlight: (ticket: Ticket, on: boolean) => void;
   canLeft: boolean;
   canRight: boolean;
   onMove: (ticket: Ticket, dir: -1 | 1) => void;
@@ -609,7 +662,15 @@ function Card({
   }
 
   return (
-    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 flex flex-col gap-2">
+    <div
+      data-highlighted={highlighted || undefined}
+      className={
+        "rounded-xl border p-3 flex flex-col gap-2 transition-colors " +
+        (highlighted
+          ? "border-amber-400 bg-amber-100 ring-2 ring-amber-300/70 shadow-sm dark:border-amber-500 dark:bg-amber-900/40 dark:ring-amber-500/40"
+          : "border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900")
+      }
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           {label && <p className="text-[11px] font-medium text-zinc-400">{label}</p>}
@@ -656,6 +717,21 @@ function Card({
           )}
         </div>
         <div className="shrink-0 flex items-center gap-2 leading-none">
+          <input
+            type="checkbox"
+            checked={highlighted}
+            onChange={(e) => onHighlight(ticket, e.target.checked)}
+            disabled={highlightLocked}
+            aria-label={`Highlight ${label || "card"}`}
+            title={
+              highlightLocked
+                ? `You already have ${MAX_HIGHLIGHTS_PER_BOARD} highlighted. Untick one to highlight this card.`
+                : highlighted
+                  ? "Remove highlight"
+                  : "Highlight this card (only you see it)"
+            }
+            className="accent-amber-500 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+          />
           <button
             type="button"
             onClick={() => onOpen(ticket)}
