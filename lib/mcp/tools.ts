@@ -18,6 +18,8 @@ import {
   type EodEntry,
 } from "@/lib/eod";
 import { getOrg, getUserContext, listMembers, type OrgMember, type UserContext } from "@/lib/org-store";
+import { matchWorkspace, workspaceLabel } from "@/lib/org";
+import { listWorkspaces } from "@/lib/workspaces";
 import { createProject, findProjectByName, listProjects } from "@/lib/projects-store";
 import type { Project } from "@/lib/projects";
 import {
@@ -42,16 +44,19 @@ import { listHighlights, setHighlight } from "@/lib/highlights-store";
 import { MAX_HIGHLIGHTS_PER_BOARD } from "@/lib/highlights";
 
 // The EOD app's MCP tools. Transport-agnostic: the stdio script and the HTTP
-// route both build an McpServer and call registerTools(server, userId).
+// route both build an McpServer and call registerTools(server, identity).
 //
-// Every tool goes through the same stores as the web routes. The caller's org
-// is always read from their user record (getUserContext), never from tool input.
+// Every tool goes through the same stores as the web routes. A token acts for
+// its user in any workspace they belong to: each tool takes an optional
+// `workspace` (name or id), checked against the user's memberships; without it,
+// the user's last-used workspace.
 // Boards differ per workspace, so nothing here hard-codes a board: tools look
 // boards up in the caller's org and agents learn them from list_boards.
 
-export const MCP_SERVER_INFO = { name: "eod", version: "1.5.0" } as const;
+export const MCP_SERVER_INFO = { name: "eod", version: "1.6.0" } as const;
 
-export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspace.
+export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspaces.
+- The user can be in several workspaces (Personal, their company's, ones they created or were invited to). list_workspaces lists them. Every tool takes an optional \`workspace\` (name or id); without it, tools use the workspace the user last used. When the user has more than one workspace, pass \`workspace\` on every call so nothing lands in the wrong one, and ask if it's unclear which they mean.
 - Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template; update_board changes columns, fields and settings.
 - Besides title, description, status, priority (p1/p2/p3) and assignee, a ticket has its board's own fields. Pass them in \`fields\`, keyed by field id or label (see list_boards).
 - Tags fields (e.g. "LOS" on the los board) take a list of tag names; call list_tags for the names.
@@ -59,7 +64,7 @@ export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates
 - list_activity shows what happened recently (moves, edits, EODs), with who did it.
 - highlight_ticket marks a card as highlighted for the user only (at most 10 per board); list_tickets with highlighted: true lists them.
 - Dates are YYYY-MM-DD (UTC calendar day). "Today" is the current UTC day.
-- Everything is scoped to the user's workspace; teammates see the same tickets, projects and EOD feed.`;
+- Within a workspace, teammates see the same tickets, projects and EOD feed.`;
 
 // ---- result helpers ---------------------------------------------------------
 
@@ -75,6 +80,20 @@ class ToolError extends Error {}
 
 // Resolves the caller, runs the tool, and turns any failure into an isError
 // result. Logs go to stderr only: stdout is the stdio transport's channel.
+// The workspace a call acts in: the one named by its `workspace` argument (only
+// if the user is a member of it), else the user's last-used workspace.
+async function contextFor(userId: string, workspace: unknown): Promise<UserContext> {
+  let orgId: string | undefined;
+  if (typeof workspace === "string" && workspace.trim()) {
+    const match = matchWorkspace(await listWorkspaces(userId), workspace);
+    if ("error" in match) throw new ToolError(match.error);
+    orgId = match.workspace.id;
+  }
+  const me = await getUserContext(userId, orgId);
+  if (!me) throw new ToolError("Your user account was not found or has no workspace. Sign in to the web app once.");
+  return me;
+}
+
 function handler<A>(
   userId: string,
   name: string,
@@ -82,8 +101,7 @@ function handler<A>(
 ): (args: A) => Promise<CallToolResult> {
   return async (args: A) => {
     try {
-      const me = await getUserContext(userId);
-      if (!me) return fail("Your user account was not found or has no workspace. Sign in to the web app once.");
+      const me = await contextFor(userId, (args as { workspace?: unknown } | undefined)?.workspace);
       return await fn(args, me);
     } catch (err) {
       if (err instanceof ToolError) return fail(err.message);
@@ -348,14 +366,49 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 
 // ---- tools ------------------------------------------------------------------
 
+const WORKSPACE_ARG = z
+  .string()
+  .optional()
+  .describe('Workspace to act in: its name (e.g. "Personal") or id, from list_workspaces. Default: the one the user last used.');
+
 export function registerTools(server: McpServer, userId: string): void {
+  // Every tool below gets the optional `workspace` argument (read by handler()).
+  const register = server.registerTool.bind(server);
+  const tools = {
+    registerTool: ((name: string, config: { inputSchema?: Record<string, z.ZodType> }, cb: unknown) =>
+      register(
+        name,
+        { ...config, inputSchema: { ...(config.inputSchema ?? {}), workspace: WORKSPACE_ARG } } as never,
+        cb as never
+      )) as McpServer["registerTool"],
+  };
+
   // -- identity & overview --
 
   server.registerTool(
+    "list_workspaces",
+    {
+      title: "List workspaces",
+      description:
+        "Lists every workspace the user belongs to (id, name, kind, the user's role) and marks the default one (the user's last-used workspace), which tools use when no `workspace` is passed.",
+      annotations: READ,
+    },
+    async () => {
+      try {
+        const [all, me] = await Promise.all([listWorkspaces(userId), getUserContext(userId)]);
+        return ok(all.map((w) => ({ id: w.id, name: w.name, kind: w.kind, role: w.role, default: w.id === me?.orgId })));
+      } catch (err) {
+        console.error("[mcp] tool list_workspaces failed:", err);
+        return fail("Something went wrong. Try again.");
+      }
+    }
+  );
+
+  tools.registerTool(
     "whoami",
     {
       title: "Who am I",
-      description: "Returns the signed-in user (id, email), their workspace, and today's date (UTC, YYYY-MM-DD).",
+      description: "Returns the signed-in user (id, email), the workspace this call acts in (the `workspace` argument, else the last-used one), and today's date (UTC, YYYY-MM-DD).",
       annotations: READ,
     },
     handler(userId, "whoami", async (_args: unknown, me) => {
@@ -363,13 +416,13 @@ export function registerTools(server: McpServer, userId: string): void {
       return ok({
         userId: me.userId,
         email: me.email,
-        workspace: org ? { id: org.id, name: org.name, kind: org.kind } : { id: me.orgId },
+        workspace: org ? { id: org.id, name: workspaceLabel(org), kind: org.kind } : { id: me.orgId },
         today: todayDateKey(),
       });
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "get_stats",
     {
       title: "Workspace stats",
@@ -384,8 +437,8 @@ export function registerTools(server: McpServer, userId: string): void {
         Promise.all(boards.map(async (b) => ({ board: b, tickets: await listTickets(me.orgId, b) }))),
         listProjects(me.orgId),
         listMembers(me.orgId),
-        getEntry(me.userId, today),
-        getEntriesPage(me.userId, 0, 1),
+        getEntry(me.orgId, me.userId, today),
+        getEntriesPage(me.orgId, me.userId, 0, 1),
       ]);
 
       const lastColumn = (b: Board) => b.columns[b.columns.length - 1].id;
@@ -410,7 +463,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "list_boards",
     {
       title: "List boards",
@@ -421,7 +474,7 @@ export function registerTools(server: McpServer, userId: string): void {
     handler(userId, "list_boards", async (_args: unknown, me) => ok((await listBoards(me.orgId)).map(presentBoard)))
   );
 
-  server.registerTool(
+  tools.registerTool(
     "create_board",
     {
       title: "Create board",
@@ -482,7 +535,7 @@ export function registerTools(server: McpServer, userId: string): void {
     z.object({ op: z.literal("restore") }),
   ]);
 
-  server.registerTool(
+  tools.registerTool(
     "update_board",
     {
       title: "Update board",
@@ -512,7 +565,7 @@ export function registerTools(server: McpServer, userId: string): void {
 
   // -- tickets --
 
-  server.registerTool(
+  tools.registerTool(
     "list_tickets",
     {
       title: "List tickets",
@@ -605,7 +658,7 @@ export function registerTools(server: McpServer, userId: string): void {
     board: z.string().optional().describe("Board slug. Only needed when `ticket` is not a prefixed id."),
   };
 
-  server.registerTool(
+  tools.registerTool(
     "get_ticket",
     {
       title: "Get ticket",
@@ -631,7 +684,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "create_ticket",
     {
       title: "Create ticket",
@@ -672,7 +725,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "update_ticket",
     {
       title: "Update ticket",
@@ -723,7 +776,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "delete_ticket",
     {
       title: "Delete ticket",
@@ -744,7 +797,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "highlight_ticket",
     {
       title: "Highlight ticket",
@@ -773,7 +826,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "add_ticket_message",
     {
       title: "Add ticket message",
@@ -799,7 +852,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "add_ticket_payload",
     {
       title: "Add ticket payload",
@@ -833,7 +886,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "list_activity",
     {
       title: "List activity",
@@ -874,7 +927,7 @@ export function registerTools(server: McpServer, userId: string): void {
 
   // -- tags --
 
-  server.registerTool(
+  tools.registerTool(
     "list_tags",
     {
       title: "List tags",
@@ -893,7 +946,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "create_tag",
     {
       title: "Create tag",
@@ -916,7 +969,7 @@ export function registerTools(server: McpServer, userId: string): void {
 
   // -- projects & members --
 
-  server.registerTool(
+  tools.registerTool(
     "list_projects",
     {
       title: "List projects",
@@ -928,7 +981,7 @@ export function registerTools(server: McpServer, userId: string): void {
     )
   );
 
-  server.registerTool(
+  tools.registerTool(
     "create_project",
     {
       title: "Create project",
@@ -945,7 +998,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "list_members",
     {
       title: "List members",
@@ -959,7 +1012,7 @@ export function registerTools(server: McpServer, userId: string): void {
 
   // -- EOD --
 
-  server.registerTool(
+  tools.registerTool(
     "get_eod",
     {
       title: "Get EOD",
@@ -975,12 +1028,12 @@ export function registerTools(server: McpServer, userId: string): void {
       const date = args.date ?? todayDateKey();
       let who = me.userId;
       if (args.member) who = resolveMember(await listMembers(me.orgId), args.member).userId;
-      const entry = await getEntry(who, date);
+      const entry = await getEntry(me.orgId, who, date);
       return ok({ date, entry: entry ? presentEntry(entry) : null });
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "list_eod_entries",
     {
       title: "List EOD entries",
@@ -997,7 +1050,7 @@ export function registerTools(server: McpServer, userId: string): void {
       const size = args.page_size ?? ENTRIES_PAGE_SIZE;
       const result =
         args.scope === "mine"
-          ? await getEntriesPage(me.userId, page, size)
+          ? await getEntriesPage(me.orgId, me.userId, page, size)
           : await getOrgEntriesPage(me.orgId, page, size);
       return ok({
         scope: args.scope ?? "team",
@@ -1010,7 +1063,7 @@ export function registerTools(server: McpServer, userId: string): void {
     })
   );
 
-  server.registerTool(
+  tools.registerTool(
     "save_eod",
     {
       title: "Save EOD",

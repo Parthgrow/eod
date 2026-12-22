@@ -11,7 +11,7 @@ export async function GET(request: Request) {
     return Response.json({ error: "Invalid date." }, { status: 400 });
   }
 
-  const entry = await getEntry(session.userId, dateParam ?? todayDateKey());
+  const entry = await getEntry(session.orgId, session.userId, dateParam ?? todayDateKey());
   return Response.json({ entry });
 }
 

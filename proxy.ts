@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { decrypt, SESSION_COOKIE } from "@/lib/session";
+import { safeNextPath } from "@/lib/org";
 
 const publicRoutes = ["/login", "/signup"];
 
@@ -14,11 +15,14 @@ export default async function proxy(req: NextRequest) {
   const session = await decrypt(req.cookies.get(SESSION_COOKIE)?.value);
 
   if (!isPublicRoute && !session?.orgId) {
-    return NextResponse.redirect(new URL("/login", req.nextUrl));
+    // Remember where they were going (e.g. an invite link) for after sign-in.
+    const login = new URL("/login", req.nextUrl);
+    if (path !== "/") login.searchParams.set("next", `${path}${req.nextUrl.search}`);
+    return NextResponse.redirect(login);
   }
 
   if (isPublicRoute && session?.orgId) {
-    return NextResponse.redirect(new URL("/", req.nextUrl));
+    return NextResponse.redirect(new URL(safeNextPath(req.nextUrl.searchParams.get("next")), req.nextUrl));
   }
 
   return NextResponse.next();

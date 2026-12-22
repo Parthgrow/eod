@@ -4,7 +4,8 @@ import { redirect } from "next/navigation";
 import { signIn } from "@/lib/auth";
 import { register, AccountExistsError } from "@/lib/auth/credentials-provider";
 import { createSession, deleteSession } from "@/lib/session";
-import { resolveOrgForUser } from "@/lib/org-store";
+import { ensureDefaults } from "@/lib/workspaces";
+import { safeNextPath } from "@/lib/org";
 
 export type LoginState = { error?: string } | undefined;
 
@@ -21,9 +22,10 @@ export async function login(_prevState: LoginState, formData: FormData): Promise
     return { error: "Invalid email or password." };
   }
 
-  const orgId = await resolveOrgForUser(user);
+  const orgId = await ensureDefaults(user);
   await createSession(user, orgId);
-  redirect("/");
+  // Back to where they were going (e.g. an invite link), never another site.
+  redirect(safeNextPath(formData.get("next")));
 }
 
 export type SignupState = { error?: string } | undefined;
@@ -49,9 +51,10 @@ export async function signup(_prevState: SignupState, formData: FormData): Promi
     throw err;
   }
 
-  const orgId = await resolveOrgForUser(user);
+  const orgId = await ensureDefaults(user);
   await createSession(user, orgId);
-  redirect("/");
+  // Back to where they were going (e.g. an invite link), never another site.
+  redirect(safeNextPath(formData.get("next")));
 }
 
 export async function logout(): Promise<void> {

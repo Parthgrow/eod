@@ -72,6 +72,21 @@ export function describeEvent(e: DomainEvent, look: Lookup): string {
       return `created the board “${e.board.title}”`;
     case "board.changed":
       return `changed the board “${e.board.title}” (${e.ops.join(", ")})`;
+    case "workspace.created":
+      return `created the workspace “${e.name}”`;
+    case "workspace.renamed":
+      return `renamed the workspace from “${e.from}” to “${e.to}”`;
+    case "member.joined":
+      if (e.how === "created") return "created this workspace";
+      return `${e.userId === e.actor.userId ? "joined" : `added ${look.member(e.userId) ?? "someone"}`}${
+        e.how === "invite" ? " through an invite link" : e.how === "domain" ? " (company email)" : ""
+      }`;
+    case "member.removed":
+      return e.left ? "left the workspace" : `removed ${look.member(e.userId) ?? "someone"} from the workspace`;
+    case "invite.created":
+      return "created an invite link";
+    case "invite.revoked":
+      return "revoked an invite link";
     case "ai.settings_changed":
       if (e.enabled === true) return "turned AI features on";
       if (e.enabled === false) return "turned AI features off";

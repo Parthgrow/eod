@@ -53,7 +53,8 @@ export default function SettingsView({
     <div className="flex flex-col gap-6">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
         Let Claude (Claude Code, claude.ai, and the desktop and mobile apps) read and update your EODs, tickets and
-        projects. Generate a token, then add it to Claude.
+        projects. Generate a token, then add it to Claude. One token works in all your workspaces; tell Claude which
+        one to use (it can list them).
       </p>
 
       <form

@@ -1,14 +1,12 @@
 import Link from "next/link";
-import { kv } from "@vercel/kv";
 import { verifySession } from "@/lib/dal";
-import { eowEntryKey } from "@/lib/kv-keys";
 import {
   currentWeekKey as getCurrentWeekKey,
   previousWeekKey as getPreviousWeekKey,
   weekRange,
   getOrgEowEntriesPage,
+  getEow,
   EOW_PAGE_SIZE,
-  type EowEntry,
 } from "@/lib/eow";
 import EowForm from "@/app/eow/EowForm";
 import EowList from "@/app/eow/EowList";
@@ -25,8 +23,8 @@ export default async function EowPage() {
 
   const [initialPage, currentEntry, previousEntry] = await Promise.all([
     getOrgEowEntriesPage(session.orgId, 0, EOW_PAGE_SIZE),
-    kv.get<EowEntry>(eowEntryKey(session.userId, currentWeekKey)),
-    kv.get<EowEntry>(eowEntryKey(session.userId, previousWeekKey)),
+    getEow(session.orgId, session.userId, currentWeekKey),
+    getEow(session.orgId, session.userId, previousWeekKey),
   ]);
 
   return (
