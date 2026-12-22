@@ -4,8 +4,12 @@ import { getEntry, todayDateKey, yesterdayDateKey } from "@/lib/eod";
 import { logout } from "@/app/actions/auth";
 import { getOrg } from "@/lib/org-store";
 import EodForm from "@/app/EodForm";
+import Landing from "@/app/Landing";
+import { getSession } from "@/lib/session";
 
 export default async function Home() {
+  // Signed out: the public landing page. Signed in: today's home.
+  if (!(await getSession())?.orgId) return <Landing />;
   const session = await verifySession();
   const date = todayDateKey();
   const yesterday = yesterdayDateKey();

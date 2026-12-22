@@ -7,9 +7,9 @@ import type { AiSettings } from "@/lib/ai/settings";
 type Usage = { month: string; calls: number; inputTokens: number; outputTokens: number; costUsd: number };
 
 const inputCls =
-  "rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm outline-none focus:border-black dark:focus:border-white disabled:opacity-60";
+  "rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm outline-none focus:border-black dark:focus:border-sun disabled:opacity-60";
 const btnCls =
-  "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-1.5 text-sm font-medium disabled:opacity-40";
+  "rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-1.5 text-sm font-medium disabled:opacity-40";
 const cardCls = "rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 flex flex-col gap-4";
 
 const COMMON_ZONES = ["Asia/Kolkata", "UTC", "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles", "Asia/Singapore", "Asia/Dubai"];
@@ -178,7 +178,7 @@ export default function AiSettingsForm({
       <section className={cardCls}>
         <h2 className="text-sm font-medium text-black dark:text-zinc-50">Usage this month ({usage.month})</h2>
         <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-          <div className="h-full bg-black dark:bg-white" style={{ width: `${budgetUsedPct}%` }} />
+          <div className="h-full bg-sun" style={{ width: `${budgetUsedPct}%` }} />
         </div>
         <p className="text-sm text-zinc-600 dark:text-zinc-300">
           ${usage.costUsd.toFixed(2)} of ${saved.monthlyBudgetUsd.toFixed(2)} · {usage.calls} call{usage.calls === 1 ? "" : "s"} ·{" "}

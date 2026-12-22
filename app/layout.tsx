@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Bricolage_Grotesque, Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import AppBar from "@/app/AppBar";
 
@@ -13,9 +13,19 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// Display face for headlines and the wordmark only.
+const bricolage = Bricolage_Grotesque({
+  variable: "--font-bricolage",
+  subsets: ["latin"],
+  axes: ["wdth", "opsz"],
+});
+
 export const metadata: Metadata = {
-  title: "EOD",
-  description: "End-of-day updates and boards for small teams",
+  metadataBase: new URL("https://jiraai.in"),
+  title: { default: "jiraai — ship by sundown", template: "%s · jiraai" },
+  description:
+    "The issue tracker for small teams that move at AI speed. Connect Claude and your board keeps up with what you say.",
+  openGraph: { siteName: "jiraai", type: "website" },
 };
 
 export default function RootLayout({
@@ -26,7 +36,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`dark ${geistSans.variable} ${geistMono.variable} ${bricolage.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <AppBar />

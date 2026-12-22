@@ -4,9 +4,9 @@ import { useActionState, useState } from "react";
 import { createMcpToken, revokeMcpToken, type CreateTokenState } from "@/app/actions/mcp";
 
 const inputCls =
-  "rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 text-sm outline-none focus:border-black dark:focus:border-white";
+  "rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 text-sm outline-none focus:border-black dark:focus:border-sun";
 const btnCls =
-  "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50";
+  "rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-2 text-sm font-medium disabled:opacity-50";
 const cardCls = "rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4";
 
 type TokenRow = { id: string; name: string; hint: string; createdAt: number };
@@ -52,8 +52,8 @@ export default function SettingsView({
   return (
     <div className="flex flex-col gap-6">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Let Claude (Claude Code, claude.ai, and the desktop and mobile apps) read and update your EODs, tickets and
-        projects. Generate a token, then add it to Claude. One token works in all your workspaces; tell Claude which
+        Let Claude (Claude Code, claude.ai, and the desktop and mobile apps) read and update your boards, tickets,
+        projects and daily updates. Generate a token, then add it to Claude. One token works in all your workspaces; tell Claude which
         one to use (it can list them).
       </p>
 

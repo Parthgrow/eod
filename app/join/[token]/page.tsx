@@ -27,7 +27,7 @@ export default async function JoinPage({ params }: { params: Promise<{ token: st
           <>
             <h1 className="text-xl font-semibold text-black dark:text-zinc-50">Join {preview.workspaceName}</h1>
             <p className="text-sm text-zinc-500">
-              {preview.invitedBy} invited you to their workspace on EOD. You&apos;ll join as a member, signed in as{" "}
+              {preview.invitedBy} invited you to their workspace on jiraai. You&apos;ll join as a member, signed in as{" "}
               <span className="font-medium text-zinc-700 dark:text-zinc-300">{session.email}</span>.
             </p>
             {preview.alreadyMember ? (

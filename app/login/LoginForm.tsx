@@ -3,12 +3,16 @@
 import Link from "next/link";
 import { useActionState } from "react";
 import { login } from "@/app/actions/auth";
+import Logo from "@/app/Logo";
 
 export default function LoginForm({ next }: { next: string }) {
   const [state, action, pending] = useActionState(login, undefined);
 
   return (
-    <div className="flex flex-1 items-center justify-center min-h-screen bg-zinc-50 dark:bg-black px-6">
+    <div className="flex flex-1 flex-col items-center justify-center gap-8 min-h-screen bg-zinc-50 dark:bg-black px-6">
+      <Link href="/" aria-label="jiraai home" className="rounded-md">
+        <Logo size={32} wordClass="text-[26px]" />
+      </Link>
       <form
         action={action}
         className="w-full max-w-sm flex flex-col gap-4 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-8 shadow-lg shadow-black/5 dark:shadow-black/40"
@@ -26,7 +30,7 @@ export default function LoginForm({ next }: { next: string }) {
             type="email"
             required
             autoFocus
-            className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-black dark:focus:border-white"
+            className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-black dark:focus:border-sun"
           />
         </div>
 
@@ -39,7 +43,7 @@ export default function LoginForm({ next }: { next: string }) {
             name="password"
             type="password"
             required
-            className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-black dark:focus:border-white"
+            className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm outline-none focus:border-black dark:focus:border-sun"
           />
         </div>
 
@@ -48,7 +52,7 @@ export default function LoginForm({ next }: { next: string }) {
         <button
           type="submit"
           disabled={pending}
-          className="mt-2 rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50"
+          className="mt-2 rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-2 text-sm font-medium disabled:opacity-50"
         >
           {pending ? "Signing in..." : "Sign in"}
         </button>

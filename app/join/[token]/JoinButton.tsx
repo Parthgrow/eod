@@ -25,7 +25,7 @@ export default function JoinButton({ token, label }: { token: string; label: str
         type="button"
         onClick={join}
         disabled={busy}
-        className="rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50"
+        className="rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-2 text-sm font-medium disabled:opacity-50"
       >
         {busy ? "Joining..." : label}
       </button>
