@@ -26,14 +26,14 @@ export type TicketEdits = {
 };
 
 const inputCls =
-  "rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 text-sm outline-none focus:border-black dark:focus:border-white";
+  "rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 text-sm outline-none focus:border-black dark:focus:border-sun";
 const btnCls =
-  "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50";
+  "rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-2 text-sm font-medium disabled:opacity-50";
 // Descriptions are multi-line, so they get a squared-off box rather than a pill.
 const textareaCls =
-  "w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2.5 text-sm outline-none resize-y focus:border-black dark:focus:border-white";
+  "w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2.5 text-sm outline-none resize-y focus:border-black dark:focus:border-sun";
 const cardInputCls =
-  "w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2 py-1 text-sm outline-none focus:border-black dark:focus:border-white";
+  "w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2 py-1 text-sm outline-none focus:border-black dark:focus:border-sun";
 
 // A PATCH response is the raw ticket JSON, which doesn't carry the derived id /
 // counts — keep those from the copy we already have.
@@ -501,7 +501,7 @@ function Chip({
       className={
         "rounded-full px-3 py-1 text-xs font-medium border transition-colors " +
         (active
-          ? "bg-black text-white border-black dark:bg-white dark:text-black dark:border-white"
+          ? "bg-sun text-night border-sun"
           : "bg-white text-zinc-600 border-zinc-200 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800")
       }
     >
@@ -644,7 +644,7 @@ function Card({
           <button
             type="submit"
             disabled={busy || !draftTitle.trim()}
-            className="rounded-full bg-black dark:bg-white text-white dark:text-black px-3 py-1 text-xs font-medium disabled:opacity-50"
+            className="rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-3 py-1 text-xs font-medium disabled:opacity-50"
           >
             {busy ? "Saving..." : "Save"}
           </button>

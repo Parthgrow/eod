@@ -1,27 +1,58 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/* jiraai is dark-only: the brand is the sun on a night horizon. The app's
+   `dark:` styles always apply (the root layout sets class="dark"). */
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-display: var(--font-bricolage);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+@theme {
+  /* Brand palette, taken from the logo. */
+  --color-night: #0c0a09; /* page background */
+  --color-dusk: #171412; /* panels */
+  --color-ridge: #2b2520; /* hairlines */
+  --color-haze: #a8a29e; /* secondary text */
+  --color-daylight: #faf7f2; /* primary text */
+  --color-sun: #f59e0b; /* actions, highlights */
+  --color-sun-deep: #d97706;
+
+  /* The app was built on zinc; warm it up to sit next to the sun. These are
+     Tailwind's stone values, so every zinc-* class follows the brand. */
+  --color-zinc-50: oklch(98.5% 0.001 106.423);
+  --color-zinc-100: oklch(97% 0.001 106.424);
+  --color-zinc-200: oklch(92.3% 0.003 48.717);
+  --color-zinc-300: oklch(86.9% 0.005 56.366);
+  --color-zinc-400: oklch(70.9% 0.01 56.259);
+  --color-zinc-500: oklch(55.3% 0.013 58.071);
+  --color-zinc-600: oklch(44.4% 0.011 73.639);
+  --color-zinc-700: oklch(37.4% 0.01 67.558);
+  --color-zinc-800: oklch(26.8% 0.007 34.298);
+  --color-zinc-900: oklch(21.6% 0.006 56.043);
+  --color-zinc-950: oklch(14.7% 0.004 49.25);
+  --color-black: #0c0a09;
+  --color-white: #faf7f2;
+}
+
+:root {
+  color-scheme: dark;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-night);
+  color: var(--color-daylight);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-sun) 35%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-sun);
+  outline-offset: 2px;
 }

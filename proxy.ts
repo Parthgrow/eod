@@ -14,10 +14,14 @@ export default async function proxy(req: NextRequest) {
   // so a pre-organizations cookie reads as logged-out instead of looping.
   const session = await decrypt(req.cookies.get(SESSION_COOKIE)?.value);
 
+  // "/" is the landing page when signed out and the home page when signed in;
+  // the page itself decides.
+  if (path === "/") return NextResponse.next();
+
   if (!isPublicRoute && !session?.orgId) {
     // Remember where they were going (e.g. an invite link) for after sign-in.
     const login = new URL("/login", req.nextUrl);
-    if (path !== "/") login.searchParams.set("next", `${path}${req.nextUrl.search}`);
+    login.searchParams.set("next", `${path}${req.nextUrl.search}`);
     return NextResponse.redirect(login);
   }
 
@@ -31,5 +35,5 @@ export default async function proxy(req: NextRequest) {
 export const config = {
   // `database-schema` is excluded so the local-only dev page isn't caught by the
   // auth redirects (no login required, and logged-in users aren't bounced off it).
-  matcher: ["/((?!api|database-schema|_next/static|_next/image|.*\\.png$|.*\\.ico$).*)"],
+  matcher: ["/((?!api|database-schema|_next/static|_next/image|.*\\.png$|.*\\.ico$|.*\\.svg$|.*\\.txt$).*)"],
 };

@@ -117,7 +117,7 @@ export function TagPicker({
             maxLength={30}
             placeholder={`New ${label} tag`}
             aria-label={`New ${label} tag`}
-            className="w-32 rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-0.5 text-xs outline-none focus:border-black dark:focus:border-white"
+            className="w-32 rounded-full border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-0.5 text-xs outline-none focus:border-black dark:focus:border-sun"
           />
           <button
             type="button"

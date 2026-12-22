@@ -5,9 +5,9 @@ import { useState } from "react";
 type Status = "idle" | "saving" | "saved" | "error";
 
 const inputClass =
-  "w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-3 text-sm outline-none focus:border-black dark:focus:border-white resize-none";
+  "w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-3 text-sm outline-none focus:border-black dark:focus:border-sun resize-none";
 const buttonClass =
-  "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50";
+  "rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-2 text-sm font-medium disabled:opacity-50";
 
 export default function EowForm({
   currentWeekKey,

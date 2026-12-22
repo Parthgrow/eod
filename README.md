@@ -1,3 +1,14 @@
+# jiraai
+
+The issue tracker for small teams that move at AI speed, with Claude connected to the board. Live at [jiraai.in](https://jiraai.in).
+
+## Brand
+
+- **Mark:** the sun on the horizon (`app/Logo.tsx`; the favicon `app/icon.svg`, home-screen icon `app/apple-icon.png` and share image `app/opengraph-image.png` use the same shape).
+- **Colours** (Tailwind tokens in `app/globals.css`): `night` #0C0A09 background, `dusk` #171412 panels, `ridge` #2B2520 lines, `haze` #A8A29E secondary text, `daylight` #FAF7F2 text, `sun` #F59E0B actions and highlights. The app is dark-only, and the old `zinc-*` greys are remapped to warm stone so existing classes follow the brand.
+- **Type:** Bricolage Grotesque (condensed) for headlines and the wordmark only (`font-display`); Geist for everything else; Geist Mono for ids and commands.
+- **Landing page:** `app/Landing.tsx`, shown at `/` when signed out. Signed-in users still get their home page there.
+
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
 ## Getting Started

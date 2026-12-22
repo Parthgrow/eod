@@ -16,9 +16,9 @@ type Invite = {
 };
 
 const cardCls = "rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 flex flex-col gap-4";
-const btnCls = "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-1.5 text-sm font-medium disabled:opacity-40";
+const btnCls = "rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-1.5 text-sm font-medium disabled:opacity-40";
 const inputCls =
-  "rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm outline-none focus:border-black dark:focus:border-white disabled:opacity-60";
+  "rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm outline-none focus:border-black dark:focus:border-sun disabled:opacity-60";
 const ghostCls = "text-xs text-zinc-500 hover:text-black dark:hover:text-white disabled:opacity-40";
 const dangerCls = "text-xs text-zinc-500 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-40";
 

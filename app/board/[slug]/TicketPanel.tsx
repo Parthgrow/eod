@@ -12,10 +12,10 @@ type Counts = { messageCount?: number; payloadCount?: number };
 type Edits = TicketEdits;
 
 const fieldCls =
-  "w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm outline-none focus:border-black dark:focus:border-white";
+  "w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm outline-none focus:border-black dark:focus:border-sun";
 const monoCls = `${fieldCls} font-mono text-xs resize-y`;
 const primaryBtn =
-  "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-1.5 text-sm font-medium disabled:opacity-50";
+  "rounded-full bg-sun text-night hover:bg-amber-400 transition-colors px-4 py-1.5 text-sm font-medium disabled:opacity-50";
 const ghostBtn =
   "text-xs text-zinc-500 hover:text-black dark:hover:text-white disabled:opacity-50";
 
@@ -341,7 +341,7 @@ export default function TicketPanel({
                   className={
                     "rounded-full px-3 py-1 text-xs font-medium border transition-colors " +
                     (tab === t.id
-                      ? "bg-black text-white border-black dark:bg-white dark:text-black dark:border-white"
+                      ? "bg-sun text-night border-sun"
                       : "bg-white text-zinc-600 border-zinc-200 hover:border-zinc-400 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800")
                   }
                 >
@@ -528,7 +528,7 @@ function ConversationTab({
               className={
                 "rounded-full px-3 py-1 text-xs font-medium border capitalize " +
                 (kind === k
-                  ? "bg-black text-white border-black dark:bg-white dark:text-black dark:border-white"
+                  ? "bg-sun text-night border-sun"
                   : "border-zinc-200 text-zinc-600 dark:border-zinc-800 dark:text-zinc-300")
               }
             >

@@ -36,7 +36,7 @@ export default function BoardTabs({
                 className={
                   "rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors " +
                   (active
-                    ? "bg-black text-white dark:bg-white dark:text-black"
+                    ? "bg-sun text-night"
                     : "text-zinc-600 hover:text-black dark:text-zinc-400 dark:hover:text-white")
                 }
               >

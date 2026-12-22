@@ -55,7 +55,7 @@ import { MAX_HIGHLIGHTS_PER_BOARD } from "@/lib/highlights";
 
 export const MCP_SERVER_INFO = { name: "eod", version: "1.6.0" } as const;
 
-export const MCP_INSTRUCTIONS = `Tools for the EOD app: end-of-day (EOD) updates, ticket boards and projects for the user's workspaces.
+export const MCP_INSTRUCTIONS = `Tools for jiraai, the issue tracker: ticket boards, projects and daily (end-of-day, EOD) updates for the user's workspaces.
 - The user can be in several workspaces (Personal, their company's, ones they created or were invited to). list_workspaces lists them. Every tool takes an optional \`workspace\` (name or id); without it, tools use the workspace the user last used. When the user has more than one workspace, pass \`workspace\` on every call so nothing lands in the wrong one, and ask if it's unclear which they mean.
 - Boards are per workspace. Call list_boards first: it gives each board's slug, ticket id prefix, columns (valid statuses) and fields. create_board adds a board from a template; update_board changes columns, fields and settings.
 - Besides title, description, status, priority (p1/p2/p3) and assignee, a ticket has its board's own fields. Pass them in \`fields\`, keyed by field id or label (see list_boards).
