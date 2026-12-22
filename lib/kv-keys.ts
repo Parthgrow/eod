@@ -166,3 +166,36 @@ export function ticketHistoryKey(orgId: string, ticketId: string): string {
 export function boardHighlightsKey(orgId: string, boardId: string, userId: string): string {
   return `org:${orgId}:board:${boardId}:highlights:${userId}`; // zset — ticketId, score = highlighted at (ms)
 }
+
+// EOD / EOW per workspace. Someone in several workspaces writes a separate EOD
+// in each, so these are keyed by org + user. (The older per-user keys above —
+// entryKey, entryIndexKey, eowEntryKey, eowIndexKey — are still read as a
+// fallback for entries written before workspaces; see lib/eod.ts.)
+export function orgEodKey(orgId: string, userId: string, date: string): string {
+  return `org:${orgId}:eod:${userId}:${date}`; // json — EodEntry
+}
+
+export function orgEodDatesKey(orgId: string, userId: string): string {
+  return `org:${orgId}:eod_dates:${userId}`; // zset — date, score = YYYYMMDD
+}
+
+export function orgEowKey(orgId: string, userId: string, weekKey: string): string {
+  return `org:${orgId}:eow:${userId}:${weekKey}`; // json — EowEntry
+}
+
+export function orgEowWeeksKey(orgId: string, userId: string): string {
+  return `org:${orgId}:eow_weeks:${userId}`; // zset — weekKey, score = YYYYMMDD of its Monday
+}
+
+// Workspace invite links. Only the SHA-256 of a link's token is stored.
+export function inviteKey(sha256: string): string {
+  return `eod:invite:${sha256}`; // json — InviteRecord (lib/invites.ts)
+}
+
+export function inviteUsesKey(sha256: string): string {
+  return `eod:invite:${sha256}:uses`; // string (int) — how many people joined through it
+}
+
+export function orgInvitesKey(orgId: string): string {
+  return `org:${orgId}:invites`; // hash — inviteId → InviteInfo (for listing / revoking)
+}

@@ -1,6 +1,7 @@
 import "server-only";
 import { kv } from "@vercel/kv";
-import { entryIndexKey, eowEntryKey, orgEowIndexKey } from "@/lib/kv-keys";
+import { eowEntryKey, orgEowIndexKey, orgEowKey, orgEowWeeksKey } from "@/lib/kv-keys";
+import { entryDatesBetween } from "@/lib/eod";
 
 export type EowEntry = {
   userId: string;
@@ -68,12 +69,30 @@ export function weekRange(weekKey: string): { startDate: string; endDate: string
   return { startDate: start.toISOString().slice(0, 10), endDate: end.toISOString().slice(0, 10) };
 }
 
-// EOD dates (score = YYYYMMDD) for a user that fall within an ISO week.
-export async function eodDatesInWeek(userId: string, weekKey: string): Promise<string[]> {
+// EOD dates for a user, in a workspace, that fall within an ISO week.
+export async function eodDatesInWeek(orgId: string, userId: string, weekKey: string): Promise<string[]> {
   const { startDate, endDate } = weekRange(weekKey);
-  const minScore = Number(startDate.replaceAll("-", ""));
-  const maxScore = Number(endDate.replaceAll("-", ""));
-  return kv.zrange<string[]>(entryIndexKey(userId), minScore, maxScore, { byScore: true });
+  return entryDatesBetween(orgId, userId, startDate, endDate);
+}
+
+// ---- storage: one EOW per workspace, per person, per week ------------------------
+// Same scheme as EODs (lib/eod.ts): org:{orgId}:eow:{userId}:{week}, with
+// pre-workspace entries (eod:user:{userId}:eow:{week}) read only in the
+// workspace they were written in.
+export async function getEow(orgId: string, userId: string, weekKey: string): Promise<EowEntry | null> {
+  const current = await kv.get<EowEntry>(orgEowKey(orgId, userId, weekKey));
+  if (current) return current;
+  const legacy = await kv.get<EowEntry>(eowEntryKey(userId, weekKey));
+  return legacy && legacy.orgId === orgId ? legacy : null;
+}
+
+export async function saveEow(entry: EowEntry): Promise<void> {
+  const score = Number(entry.startDate.replaceAll("-", ""));
+  await Promise.all([
+    kv.set(orgEowKey(entry.orgId, entry.userId, entry.weekKey), entry),
+    kv.zadd(orgEowWeeksKey(entry.orgId, entry.userId), { score, member: entry.weekKey }),
+    kv.zadd(orgEowIndexKey(entry.orgId), { score, member: `${entry.weekKey}#${entry.userId}` }),
+  ]);
 }
 
 export const EOW_PAGE_SIZE = 10;
@@ -103,7 +122,7 @@ export async function getOrgEowEntriesPage(
     ? await Promise.all(
         refs.map((ref) => {
           const sep = ref.indexOf("#");
-          return kv.get<EowEntry>(eowEntryKey(ref.slice(sep + 1), ref.slice(0, sep)));
+          return getEow(orgId, ref.slice(sep + 1), ref.slice(0, sep));
         })
       )
     : [];

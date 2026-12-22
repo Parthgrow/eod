@@ -1,6 +1,6 @@
 import "server-only";
 import { kv } from "@vercel/kv";
-import { entryKey, entryIndexKey, orgEntryIndexKey } from "@/lib/kv-keys";
+import { entryKey, entryIndexKey, orgEodDatesKey, orgEodKey, orgEntryIndexKey } from "@/lib/kv-keys";
 import { recordEvent } from "@/lib/events/log";
 import type { Via } from "@/lib/events/types";
 
@@ -36,8 +36,42 @@ export function isValidDateKey(date: string): boolean {
 // never from request input.
 export type EodAuthor = { userId: string; email: string; orgId: string; via?: Via };
 
-export async function getEntry(userId: string, date: string): Promise<EodEntry | null> {
-  return (await kv.get<EodEntry>(entryKey(userId, date))) ?? null;
+// ---- storage: one EOD per workspace, per person, per day -------------------------
+// Entries live at org:{orgId}:eod:{userId}:{date}. Entries written before
+// workspaces live at eod:user:{userId}:entry:{date}; each carries the orgId it
+// was written in, and is read only in that workspace. Writes always use the new
+// key, so old entries move over as they're edited.
+
+async function legacyEntry(orgId: string, userId: string, date: string): Promise<EodEntry | null> {
+  const e = await kv.get<EodEntry>(entryKey(userId, date));
+  return e && e.orgId === orgId ? e : null;
+}
+
+export async function getEntry(orgId: string, userId: string, date: string): Promise<EodEntry | null> {
+  return (await kv.get<EodEntry>(orgEodKey(orgId, userId, date))) ?? (await legacyEntry(orgId, userId, date));
+}
+
+// The workspace a user's pre-workspace entries belong to (they all share one:
+// before workspaces each user had exactly one), or null if they have none.
+async function legacyHome(userId: string): Promise<string | null> {
+  const [latest] = await kv.zrange<string[]>(entryIndexKey(userId), 0, 0, { rev: true });
+  if (!latest) return null;
+  return (await kv.get<EodEntry>(entryKey(userId, String(latest))))?.orgId ?? null;
+}
+
+// All of a user's EOD dates in a workspace, newest first (new + pre-workspace).
+async function entryDates(orgId: string, userId: string): Promise<string[]> {
+  const [current, home] = await Promise.all([
+    kv.zrange<string[]>(orgEodDatesKey(orgId, userId), 0, -1, { rev: true }),
+    legacyHome(userId),
+  ]);
+  const legacy = home === orgId ? await kv.zrange<string[]>(entryIndexKey(userId), 0, -1, { rev: true }) : [];
+  return Array.from(new Set([...current, ...legacy].map(String))).sort().reverse();
+}
+
+// EOD dates in [from, to] (YYYY-MM-DD, inclusive) for a user in a workspace.
+export async function entryDatesBetween(orgId: string, userId: string, from: string, to: string): Promise<string[]> {
+  return (await entryDates(orgId, userId)).filter((d) => d >= from && d <= to).sort();
 }
 
 export type SaveEntryResult = { entry: EodEntry } | { error: string; status: number };
@@ -66,7 +100,7 @@ export async function saveEntry(
   }
 
   const date = typeof input.date === "string" ? input.date : today;
-  const existing = await getEntry(author.userId, date);
+  const existing = await getEntry(author.orgId, author.userId, date);
 
   if (date !== today && date !== yesterdayDateKey(now) && existing) {
     return { error: "An EOD already exists for that day.", status: 409 };
@@ -87,8 +121,8 @@ export async function saveEntry(
 
   const score = Number(date.replaceAll("-", ""));
   await Promise.all([
-    kv.set(entryKey(author.userId, date), entry),
-    kv.zadd(entryIndexKey(author.userId), { score, member: date }),
+    kv.set(orgEodKey(author.orgId, author.userId, date), entry),
+    kv.zadd(orgEodDatesKey(author.orgId, author.userId), { score, member: date }),
     // Add to the org-wide feed so the whole team sees it.
     kv.zadd(orgEntryIndexKey(author.orgId), { score, member: `${date}#${author.userId}` }),
   ]);
@@ -107,22 +141,18 @@ export type EntriesPage = {
   totalPages: number;
 };
 
+// One person's entries in a workspace, newest first.
 export async function getEntriesPage(
+  orgId: string,
   userId: string,
   page: number,
   pageSize: number = ENTRIES_PAGE_SIZE
 ): Promise<EntriesPage> {
-  const start = page * pageSize;
-  const stop = start + pageSize - 1;
+  const all = await entryDates(orgId, userId);
+  const total = all.length;
+  const dates = all.slice(page * pageSize, page * pageSize + pageSize);
 
-  const [dates, total] = await Promise.all([
-    kv.zrange<string[]>(entryIndexKey(userId), start, stop, { rev: true }),
-    kv.zcard(entryIndexKey(userId)),
-  ]);
-
-  const entries = dates.length
-    ? await Promise.all(dates.map((date) => kv.get<EodEntry>(entryKey(userId, date))))
-    : [];
+  const entries = dates.length ? await Promise.all(dates.map((date) => getEntry(orgId, userId, date))) : [];
 
   return {
     entries: entries.filter((e): e is EodEntry => e !== null),
@@ -152,7 +182,7 @@ export async function getOrgEntriesPage(
     ? await Promise.all(
         refs.map((ref) => {
           const sep = ref.indexOf("#");
-          return kv.get<EodEntry>(entryKey(ref.slice(sep + 1), ref.slice(0, sep)));
+          return getEntry(orgId, ref.slice(sep + 1), ref.slice(0, sep));
         })
       )
     : [];

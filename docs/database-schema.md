@@ -7,12 +7,12 @@ builders themselves live in `lib/kv-keys.ts`.
 > **Sessions are not in KV.** A signed JWT (`eod_session`, an httpOnly cookie)
 > carries `{ userId, email, orgId }`. See `lib/session.ts`.
 
-_Last updated: 2026-12-11 (AI core: settings, outputs, usage)_
+_Last updated: 2026-12-22 (workspaces: create, invite links, switch; EOD/EOW per workspace)_
 
 ## Conventions
 
 - `{userId}` — a UUID.
-- `{orgId}` — an email **domain** for a team (`finaxle.com`), or `personal:{userId}` for public-domain / solo users.
+- `{orgId}` — a workspace id: `personal:{userId}` (everyone's own), an email **domain** for a company workspace (`finaxle.com`), or `ws_{random}` for a workspace someone created.
 - `{date}` — `YYYY-MM-DD` (UTC calendar day).
 - **Types:** `string`, `hash`, `set`, `zset` (sorted set), `json` (a JSON blob stored via `kv.set`).
 
@@ -23,7 +23,7 @@ _Last updated: 2026-12-11 (AI core: settings, outputs, usage)_
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
 | `eod:user:by-email:{email}` | string | `userId` | Look up a user id by email (login) |
-| `eod:user:{userId}` | hash | `{ id, email, orgId, createdAt }` | The user record; `orgId` = their active workspace |
+| `eod:user:{userId}` | hash | `{ id, email, orgId, createdAt }` | The user record; `orgId` = their last-used workspace (where sign-in lands) |
 | `eod:account:{providerId}:{userId}` | hash | `{ passwordHash }` | Auth credentials per provider (`credentials` today) |
 
 ## MCP tokens
@@ -33,29 +33,67 @@ is `eod_` + 32 random bytes (base64url). **Only its SHA-256 is stored**; the raw
 token is shown to the user once. At most 10 per user. Revoking deletes both rows.
 Key builders: `mcpTokenKey`, `userMcpTokensKey`; logic in `lib/mcp/auth.ts`.
 
+A token is **bound to the workspace it was created in** (`orgId`). If its owner
+leaves that workspace the token stops working (with a message saying so).
+Tokens made before workspaces existed have no `orgId` and follow the owner's
+last-used workspace; recreate one to bind it.
+
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
-| `eod:mcp:token:{sha256}` | json | `{ userId, tokenId }` | Look up who a presented token belongs to |
-| `eod:user:{userId}:mcp_tokens` | hash | `tokenId → { id, name, hint, hash, createdAt }` | A user's tokens, for listing and revoking; `hint` = first 8 chars |
+| `eod:mcp:token:{sha256}` | json | `{ userId, tokenId, orgId? }` | Look up who a presented token belongs to, and which workspace it works in |
+| `eod:user:{userId}:mcp_tokens` | hash | `tokenId → { id, name, hint, hash, createdAt, orgId? }` | A user's tokens, for listing and revoking; `hint` = first 8 chars |
 
 ## Organizations & membership
 
-An organization is a workspace. `orgId` is the email **domain** for a company,
-or `personal:{userId}` for public-domain / solo users.
+An organization is a workspace, and a user can belong to many. There are three
+kinds of id:
+
+- `personal:{userId}` — everyone's own workspace, created on first sign-in. It
+  can't be shared, renamed or left.
+- the email **domain** (`acme.com`) — the company workspace. Anyone who signs in
+  with that domain joins it automatically (public domains like gmail.com never
+  get one). The first person in is its admin.
+- `ws_{random}` — a workspace someone created with **Create workspace**. The
+  creator is its admin; others join through invite links, with any email.
+
+All membership changes go through `lib/workspaces.ts` (the only writer of the
+rows below). The session cookie names the workspace you're in; every request
+checks you're still a member of it (`lib/dal.ts`), so removing someone takes
+effect on their next request.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
-| `org:{orgId}` | hash | `{ id, kind, domain, name, createdAt, createdBy }` | The workspace; `kind` = `team` \| `personal` |
+| `org:{orgId}` | hash | `{ id, kind, domain, name, autoJoinDomain?, createdAt, createdBy }` | The workspace; `kind` = `team` \| `personal`; `domain` is `""` for created workspaces |
 | `org:{orgId}:members` | set | `userId…` | Index: org → its users |
 | `org:{orgId}:member:{userId}` | hash | `{ userId, orgId, role, joinedAt }` | Membership "row"; `role` = `admin` \| `member` |
-| `eod:user:{userId}:orgs` | set | `orgId…` | Index: user → their orgs (many-to-many seam) |
+| `eod:user:{userId}:orgs` | set | `orgId…` | Index: user → their workspaces (feeds the switcher) |
 
 **Roles.** The member who creates an org is its `admin`; everyone else joins
 as `member`. Rows written before roles existed read as `member` (the migration
 makes each org's creator its admin). What each role may do lives in one table,
 `lib/permissions.ts`; today both roles may create, edit, archive and reorder
-boards. The role is read from this row on each check (not from the session
+boards and create invite links, and only admins may rename the workspace,
+change roles, remove members or revoke other people's links. A workspace always
+keeps at least one admin. The role is read from this row on each check (not from the session
 cookie), so a change applies immediately.
+
+## Invite links
+
+A link to join a workspace: `/join/inv_{43 base64url chars}`. Like MCP tokens,
+**only the SHA-256 is stored** and the raw link is shown once. Any member can
+make one (not for personal workspaces); it lasts 7 days by default (1–30),
+has unlimited uses unless `maxUses` is set, and can be revoked. At most 20
+active links per workspace. Logic in `lib/invites.ts`, status rules in
+`lib/invite-rules.ts`.
+
+| Key | Type | Value | Purpose |
+|-----|------|-------|---------|
+| `eod:invite:{sha256}` | json | `{ id, orgId, createdBy, expiresAt, maxUses? }` | Look up a presented link. TTL = until 30 days after it expires |
+| `eod:invite:{sha256}:uses` | string (counter) | number | How many people joined with it; `INCR` then roll back if over `maxUses` |
+| `org:{orgId}:invites` | hash | `inviteId → { id, hash, hint, createdBy, createdAt, expiresAt, maxUses?, revokedAt? }` | The workspace's links, for listing and revoking |
+
+A link's status is `revoked` (has `revokedAt`), else `expired`, else `used_up`,
+else `active`. Opening a link for a workspace you're already in doesn't use it up.
 
 ## Boards
 
@@ -260,14 +298,22 @@ per org (case-insensitive).
 
 ## End-of-day (EOD) entries
 
-Entries are authored per-user per-day, and surfaced org-wide. Today's and
-yesterday's entries are freely editable (upsert); anything older is
-write-once.
+Entries are authored per-user per-day **per workspace**, and surfaced to the
+whole workspace. Today's and yesterday's entries are freely editable (upsert);
+anything older is write-once.
+
+**Legacy keys.** Entries written before workspaces live at
+`eod:user:{userId}:entry:{date}` (no workspace in the key). They are still read,
+but only in the workspace their `orgId` field names, so an old EOD never shows up
+in a newly joined workspace. New writes always use the `org:` keys. No migration
+is needed.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
-| `eod:user:{userId}:entry:{date}` | json | `{ userId, authorEmail, orgId, date, content, createdAt, updatedAt }` | One person's EOD for one day |
-| `eod:user:{userId}:entry_dates` | zset | member `date`, score `YYYYMMDD` | Index of a user's own entries |
+| `org:{orgId}:eod:{userId}:{date}` | json | `{ userId, authorEmail, orgId, date, content, createdAt, updatedAt }` | One person's EOD for one day in one workspace |
+| `org:{orgId}:eod_dates:{userId}` | zset | member `date`, score `YYYYMMDD` | Index of a user's own entries in that workspace |
+| `eod:user:{userId}:entry:{date}` | json | same | Legacy (read-only); see above |
+| `eod:user:{userId}:entry_dates` | zset | member `date`, score `YYYYMMDD` | Legacy index (read-only) |
 | `org:{orgId}:eod_index` | zset | member `{date}#{userId}`, score `YYYYMMDD` | The org-wide feed (all members) |
 
 ## End-of-week (EOW) entries
@@ -286,17 +332,21 @@ upsert — no write-once lock. `POST /api/eow` accepts two callers:
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
-| `eod:user:{userId}:eow:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy: "agent" \| "manual", createdAt, updatedAt }` | One person's EOW for one ISO week |
-| `eod:user:{userId}:eow_weeks` | zset | member `weekKey`, score `YYYYMMDD` (of `startDate`) | Index of a user's own EOW entries |
+| `org:{orgId}:eow:{userId}:{weekKey}` | json | `{ userId, authorEmail, orgId, weekKey, startDate, endDate, content, sourceDates, generatedBy: "agent" \| "manual", createdAt, updatedAt }` | One person's EOW for one ISO week in one workspace |
+| `org:{orgId}:eow_weeks:{userId}` | zset | member `weekKey`, score `YYYYMMDD` (of `startDate`) | Index of a user's own EOW entries in that workspace |
+| `eod:user:{userId}:eow:{weekKey}` / `eod:user:{userId}:eow_weeks` | json / zset | same | Legacy (read-only), same rule as EOD |
 | `org:{orgId}:eow_index` | zset | member `{weekKey}#{userId}`, score `YYYYMMDD` (of `startDate`) | The org-wide feed (all members) |
 
-`sourceDates` is the set of that user's EOD dates (from `entry_dates`) falling
+`sourceDates` is the set of that user's EOD dates in the same workspace falling
 within the week — stamped by the agent write for traceability back to the
 underlying EODs.
 
 ---
 
 ## Migrations
+
+Workspaces need **no migration**: existing orgs, members and EODs keep working
+as they are, and the legacy EOD/EOW keys are read in place (see above).
 
 `scripts/migrate-boards.ts` (one-off, idempotent; **dry run by default**):
 
@@ -314,14 +364,15 @@ deploying. Old keys are never deleted.
 
 ```
 Organization  ─ org:{orgId}
-   ├─ members ──────< User           eod:user:{userId}   (.orgId → org)
+   ├─ members ──────< User           eod:user:{userId}   (many-to-many; .orgId = last used)
+   ├─ invites ──────< Invite link    eod:invite:{sha256}
    ├─ boards ───────< Board          org:{orgId}:board:{boardId}:def
    │                   └──< Ticket    org:{orgId}:board:{boardId}:ticket:{id}
    ├─ projects ─────< Project        org:{orgId}:project:{id}   (ticket.fields[projectField] →)
-   ├─ eod_index ────< EOD Entry      eod:user:{userId}:entry:{date}
-   │                                 (authored per-user, indexed at the org)
+   ├─ eod_index ────< EOD Entry      org:{orgId}:eod:{userId}:{date}
+   │                                 (authored per-user per-workspace)
    ├─ events ───────< Event          org:{orgId}:events:{day}  (+ per-ticket history)
    ├─ ai ───────────< AI output      org:{orgId}:ai:artifact:{feature}:{period}  (+ settings, usage)
-   └─ eow_index ────< EOW Entry      eod:user:{userId}:eow:{weekKey}
+   └─ eow_index ────< EOW Entry      org:{orgId}:eow:{userId}:{weekKey}
                                      (agent-written, rolls up that week's EOD entries)
 ```

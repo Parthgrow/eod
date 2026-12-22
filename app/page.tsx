@@ -1,8 +1,6 @@
 import Link from "next/link";
-import { kv } from "@vercel/kv";
 import { verifySession } from "@/lib/dal";
-import { entryKey } from "@/lib/kv-keys";
-import { todayDateKey, yesterdayDateKey, type EodEntry } from "@/lib/eod";
+import { getEntry, todayDateKey, yesterdayDateKey } from "@/lib/eod";
 import { logout } from "@/app/actions/auth";
 import { getOrg } from "@/lib/org-store";
 import EodForm from "@/app/EodForm";
@@ -14,8 +12,8 @@ export default async function Home() {
 
   const [org, entry, yesterdayEntry] = await Promise.all([
     getOrg(session.orgId),
-    kv.get<EodEntry>(entryKey(session.userId, date)),
-    kv.get<EodEntry>(entryKey(session.userId, yesterday)),
+    getEntry(session.orgId, session.userId, date),
+    getEntry(session.orgId, session.userId, yesterday),
   ]);
 
   return (

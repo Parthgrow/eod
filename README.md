@@ -20,13 +20,21 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Workspaces
+
+Everyone gets a **Personal** workspace on sign-up. People who sign in with a company email (not gmail.com and the like) also join that company's workspace automatically. Anyone can **create a workspace** (`/workspaces/new`) and becomes its admin. Switch between workspaces from the name in the top bar.
+
+To bring people in, open **Workspace** in the top bar (`/settings/workspace`) and click **Create invite link**. Anyone with the link can join as a member, with any email; links last 7 days and can be revoked. Admins can rename the workspace, change roles and remove members; anyone can leave a workspace (except their personal one, and except the last admin). Boards, tickets, projects, EODs and EOWs all belong to one workspace. Code: `lib/workspaces.ts` (memberships), `lib/invites.ts` (links); keys in `docs/database-schema.md`.
+
+> Domain auto-join trusts the email typed at sign-up; addresses aren't verified yet.
+
 ## Boards
 
 Boards are data, stored per workspace (`lib/boards.ts` is the model, `lib/boards-store.ts` the store). Each board has its own columns and its own fields (text, select, tags, member, project), on top of the built-in title, description, status, priority and assignee. See `docs/database-schema.md`.
 
 A workspace that hasn't created or edited a board yet sees the original four from `lib/board-templates.ts`: **API integrations** (`/board/api`), **Support** (`/board/support`), **General** (`/board/general`) and **LOS & CRM** (`/board/los`). Personal (solo) workspaces see General plus any of the others they already have tickets on.
 
-Change a board's name, URL, ticket prefix, columns and fields from **Settings** on the board (`/board/{slug}/settings`); reorder, archive and restore boards from **All boards** (`/boards`). Every ticket has a **History** tab (who changed what, and when; changes made by Claude over MCP are marked). Tick the checkbox on a card to **highlight** it in amber; highlights are personal (only you see yours), with up to 10 per board, so untick one to highlight another. Add a board with **+ New board** next to the tabs (`/boards/new`): pick a template (Kanban, Support desk, Pipeline, Tagged, Blank), and the URL and ticket prefix are suggested from the name. Who may manage boards is decided in `lib/permissions.ts` (today every member; the org's first member is its admin).
+Change a board's name, URL, ticket prefix, columns and fields from **Settings** on the board (`/board/{slug}/settings`); reorder, archive and restore boards from **All boards** (`/boards`). Every ticket has a **History** tab (who changed what, and when; changes made by Claude over MCP are marked). Tick the checkbox on a card to **highlight** it in amber; highlights are personal (only you see yours), with up to 10 per board, so untick one to highlight another. Add a board with **+ New board** next to the tabs (`/boards/new`): pick a template (Kanban, Support desk, Pipeline, Tagged, Blank), and the URL and ticket prefix are suggested from the name. Who may manage boards is decided in `lib/permissions.ts` (today every member; the workspace's creator is its admin).
 
 **LOS & CRM** tracks work on the LOS instances that share one codebase. Each card can be tagged with one or more LOS (a tags field). The defaults are `Richpay`, `Richman` and `Kuberloan`; add more with **+ New** in any tag picker. Filter the board by one or more LOS with the chips above the columns.
 
@@ -48,7 +56,7 @@ The app ships an [MCP](https://modelcontextprotocol.io) server so Claude (Claude
 
 `whoami`, `get_stats`, `list_boards`, `create_board`, `update_board`, `list_tickets`, `get_ticket`, `list_activity`, `create_ticket`, `update_ticket`, `delete_ticket`, `highlight_ticket`, `add_ticket_message`, `add_ticket_payload`, `list_tags`, `create_tag`, `list_projects`, `create_project`, `list_members`, `get_eod`, `list_eod_entries`, `save_eod`.
 
-The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, EOD days older than yesterday are write-once). Everything is scoped to the token owner's workspace; the workspace is read from the user record, never from tool input.
+The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, EOD days older than yesterday are write-once). Everything is scoped to one workspace, never taken from tool input: a token works in the workspace you were in when you created it (shown next to it on `/settings`). Tokens made before workspaces existed follow your last-used workspace; recreate one to pin it.
 
 ### Remote server (Claude Code)
 
@@ -79,6 +87,7 @@ Connectors added on claude.ai are also available in the desktop and mobile apps.
 KV_REST_API_URL=...
 KV_REST_API_TOKEN=...
 EOD_USER_ID=<your user id>
+EOD_ORG_ID=<optional workspace id; defaults to your last-used workspace>
 ```
 
 It runs `npx tsx --conditions=react-server --env-file=.env scripts/mcp-server.ts`. The `react-server` condition turns the `server-only` imports in `lib/` into no-ops outside Next.

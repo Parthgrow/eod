@@ -1,13 +1,13 @@
 import "server-only";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { MCP_INSTRUCTIONS, MCP_SERVER_INFO, registerTools } from "@/lib/mcp/tools";
+import { MCP_INSTRUCTIONS, MCP_SERVER_INFO, registerTools, type McpIdentity } from "@/lib/mcp/tools";
 
 // Stateless Streamable HTTP: every POST gets a fresh server + transport, so
 // nothing is kept between requests (fits serverless). JSON responses, no SSE.
-export async function handleMcpRequest(req: Request, userId: string): Promise<Response> {
+export async function handleMcpRequest(req: Request, identity: McpIdentity): Promise<Response> {
   const server = new McpServer(MCP_SERVER_INFO, { instructions: MCP_INSTRUCTIONS });
-  registerTools(server, userId);
+  registerTools(server, identity);
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

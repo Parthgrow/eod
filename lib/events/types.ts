@@ -53,6 +53,13 @@ export type DomainEvent = Base &
     | { type: "board.created"; board: BoardRef }
     | { type: "board.changed"; board: BoardRef; ops: string[] }
     | { type: "ai.settings_changed"; changes: string[]; enabled?: boolean }
+    | { type: "workspace.created"; name: string }
+    | { type: "workspace.renamed"; from: string; to: string }
+    // how: "invite" (link), "domain" (company email auto-join), "created" (the creator)
+    | { type: "member.joined"; userId: string; how: "invite" | "domain" | "created"; inviteId?: string }
+    | { type: "member.removed"; userId: string; left: boolean }
+    | { type: "invite.created"; inviteId: string; expiresAt: number }
+    | { type: "invite.revoked"; inviteId: string }
   );
 
 export type EventType = DomainEvent["type"];

@@ -6,7 +6,14 @@
 
 import type { MemberRole } from "@/lib/org";
 
-export type Action = "board.create" | "board.edit" | "board.archive" | "board.reorder" | "ai.manage";
+export type Action =
+  | "board.create"
+  | "board.edit"
+  | "board.archive"
+  | "board.reorder"
+  | "ai.manage"
+  | "workspace.invite"
+  | "workspace.manage";
 
 const POLICY: Record<Action, readonly MemberRole[]> = {
   "board.create": ["member", "admin"],
@@ -16,6 +23,10 @@ const POLICY: Record<Action, readonly MemberRole[]> = {
   // Turning AI on sends workspace data to the model provider; a likely first
   // candidate for admin-only.
   "ai.manage": ["member", "admin"],
+  // Anyone in a team workspace can create an invite link (small teams).
+  "workspace.invite": ["member", "admin"],
+  // Rename, remove members, change roles, revoke others' links: admins only.
+  "workspace.manage": ["admin"],
 };
 
 export function roleCan(role: MemberRole | null, action: Action): boolean {

@@ -1,10 +1,12 @@
 import { kv } from "@vercel/kv";
 import { requireAgentAuth, requireSession } from "@/lib/dal";
-import { eowEntryKey, eowIndexKey, orgEowIndexKey, orgMembersKey, userKey } from "@/lib/kv-keys";
+import { orgMembersKey, userKey } from "@/lib/kv-keys";
 import {
   currentWeekKey,
   eodDatesInWeek,
+  getEow,
   isValidWeekKey,
+  saveEow,
   weekRange,
   type EowEntry,
 } from "@/lib/eow";
@@ -19,7 +21,7 @@ export async function GET(request: Request) {
   }
 
   const weekKey = weekParam ?? currentWeekKey();
-  const entry = await kv.get<EowEntry>(eowEntryKey(session.userId, weekKey));
+  const entry = await getEow(session.orgId, session.userId, weekKey);
 
   return Response.json({ entry });
 }
@@ -83,8 +85,8 @@ export async function POST(request: Request) {
 
   const weekKey = body.weekKey ?? currentWeekKey();
   const { startDate, endDate } = weekRange(weekKey);
-  const existing = await kv.get<EowEntry>(eowEntryKey(userId, weekKey));
-  const sourceDates = await eodDatesInWeek(userId, weekKey);
+  const existing = await getEow(orgId, userId, weekKey);
+  const sourceDates = await eodDatesInWeek(orgId, userId, weekKey);
 
   const now = Date.now();
   const entry: EowEntry = {
@@ -101,12 +103,7 @@ export async function POST(request: Request) {
     updatedAt: now,
   };
 
-  const score = Number(startDate.replaceAll("-", ""));
-  await Promise.all([
-    kv.set(eowEntryKey(userId, weekKey), entry),
-    kv.zadd(eowIndexKey(userId), { score, member: weekKey }),
-    kv.zadd(orgEowIndexKey(orgId), { score, member: `${weekKey}#${userId}` }),
-  ]);
+  await saveEow(entry);
 
   return Response.json({ entry });
 }

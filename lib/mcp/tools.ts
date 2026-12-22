@@ -42,7 +42,7 @@ import { listHighlights, setHighlight } from "@/lib/highlights-store";
 import { MAX_HIGHLIGHTS_PER_BOARD } from "@/lib/highlights";
 
 // The EOD app's MCP tools. Transport-agnostic: the stdio script and the HTTP
-// route both build an McpServer and call registerTools(server, userId).
+// route both build an McpServer and call registerTools(server, identity).
 //
 // Every tool goes through the same stores as the web routes. The caller's org
 // is always read from their user record (getUserContext), never from tool input.
@@ -75,15 +75,25 @@ class ToolError extends Error {}
 
 // Resolves the caller, runs the tool, and turns any failure into an isError
 // result. Logs go to stderr only: stdout is the stdio transport's channel.
+// Who the tools act for: a user, and the workspace their token was created in
+// (absent for tokens from before workspaces — those use the last-used one).
+export type McpIdentity = { userId: string; orgId?: string };
+
 function handler<A>(
-  userId: string,
+  who: McpIdentity,
   name: string,
   fn: (args: A, me: UserContext) => Promise<CallToolResult>
 ): (args: A) => Promise<CallToolResult> {
   return async (args: A) => {
     try {
-      const me = await getUserContext(userId);
-      if (!me) return fail("Your user account was not found or has no workspace. Sign in to the web app once.");
+      const me = await getUserContext(who.userId, who.orgId);
+      if (!me) {
+        return fail(
+          who.orgId
+            ? "This token's workspace is no longer available to you (you may have left it). Create a new token on /settings."
+            : "Your user account was not found or has no workspace. Sign in to the web app once."
+        );
+      }
       return await fn(args, me);
     } catch (err) {
       if (err instanceof ToolError) return fail(err.message);
@@ -348,7 +358,8 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 
 // ---- tools ------------------------------------------------------------------
 
-export function registerTools(server: McpServer, userId: string): void {
+export function registerTools(server: McpServer, identity: McpIdentity | string): void {
+  const userId: McpIdentity = typeof identity === "string" ? { userId: identity } : identity;
   // -- identity & overview --
 
   server.registerTool(
@@ -384,8 +395,8 @@ export function registerTools(server: McpServer, userId: string): void {
         Promise.all(boards.map(async (b) => ({ board: b, tickets: await listTickets(me.orgId, b) }))),
         listProjects(me.orgId),
         listMembers(me.orgId),
-        getEntry(me.userId, today),
-        getEntriesPage(me.userId, 0, 1),
+        getEntry(me.orgId, me.userId, today),
+        getEntriesPage(me.orgId, me.userId, 0, 1),
       ]);
 
       const lastColumn = (b: Board) => b.columns[b.columns.length - 1].id;
@@ -975,7 +986,7 @@ export function registerTools(server: McpServer, userId: string): void {
       const date = args.date ?? todayDateKey();
       let who = me.userId;
       if (args.member) who = resolveMember(await listMembers(me.orgId), args.member).userId;
-      const entry = await getEntry(who, date);
+      const entry = await getEntry(me.orgId, who, date);
       return ok({ date, entry: entry ? presentEntry(entry) : null });
     })
   );
@@ -997,7 +1008,7 @@ export function registerTools(server: McpServer, userId: string): void {
       const size = args.page_size ?? ENTRIES_PAGE_SIZE;
       const result =
         args.scope === "mine"
-          ? await getEntriesPage(me.userId, page, size)
+          ? await getEntriesPage(me.orgId, me.userId, page, size)
           : await getOrgEntriesPage(me.orgId, page, size);
       return ok({
         scope: args.scope ?? "team",
