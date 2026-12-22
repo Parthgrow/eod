@@ -3,7 +3,6 @@
 //   npx tsx --conditions=react-server --env-file=.env scripts/mcp-server.ts
 //
 // Needs KV_REST_API_URL, KV_REST_API_TOKEN and EOD_USER_ID (shown on /settings).
-// Optional EOD_ORG_ID pins a workspace; otherwise the user's last-used one.
 // `--conditions=react-server` turns the `server-only` imports in lib/ into no-ops.
 // stdout is the MCP channel, so everything else is logged to stderr.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -24,12 +23,11 @@ async function main() {
   }
 
   const userId = process.env.EOD_USER_ID!.trim();
-  const orgId = process.env.EOD_ORG_ID?.trim() || undefined;
-  const me = await getUserContext(userId, orgId).catch((err) => die(`Could not reach KV: ${err?.message ?? err}`));
+  const me = await getUserContext(userId).catch((err) => die(`Could not reach KV: ${err?.message ?? err}`));
   if (!me) die(`No user with id ${userId} (or it has no workspace yet; sign in to the web app once).`);
 
   const server = new McpServer(MCP_SERVER_INFO, { instructions: MCP_INSTRUCTIONS });
-  registerTools(server, orgId ? { userId, orgId } : userId);
+  registerTools(server, userId);
   await server.connect(new StdioServerTransport());
   console.error(`[eod-mcp] ready for ${me.email} (${me.orgId})`);
 }

@@ -110,3 +110,21 @@ export function safeNextPath(raw: unknown): string {
   if (raw.length > 300 || /[\u0000-\u001f]/.test(raw)) return "/";
   return raw;
 }
+
+// Picks one of a user's workspaces from what someone typed (an MCP tool's
+// `workspace` argument): an exact id, or a name ignoring case and spaces at
+// the ends ("Personal" names the personal workspace). Membership is implied:
+// only the user's own workspaces are searched.
+export function matchWorkspace<W extends { id: string; name: string }>(
+  workspaces: W[],
+  input: string
+): { workspace: W } | { error: string } {
+  const raw = input.trim();
+  const byId = workspaces.find((w) => w.id === raw);
+  if (byId) return { workspace: byId };
+  const named = workspaces.filter((w) => w.name.trim().toLowerCase() === raw.toLowerCase());
+  if (named.length === 1) return { workspace: named[0] };
+  const list = workspaces.map((w) => `"${w.name}" (${w.id})`).join(", ");
+  if (named.length > 1) return { error: `More than one workspace is called "${raw}". Pass its id instead: ${list}.` };
+  return { error: `You're not in a workspace called "${raw}". Your workspaces: ${list}.` };
+}

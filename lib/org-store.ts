@@ -1,7 +1,7 @@
 import "server-only";
 import { kv } from "@vercel/kv";
 import { orgKey, orgMembersKey, orgMemberKey, userKey } from "@/lib/kv-keys";
-import { isMemberRole, type MemberRole, type Organization } from "@/lib/org";
+import { isMemberRole, personalOrgId, type MemberRole, type Organization } from "@/lib/org";
 import { ensureDefaults } from "@/lib/workspaces";
 
 export async function getOrg(orgId: string): Promise<Organization | null> {
@@ -33,10 +33,10 @@ export async function listMembers(orgId: string): Promise<OrgMember[]> {
 
 export type UserContext = { userId: string; email: string; orgId: string };
 
-// Identity for callers that don't have a session cookie (the MCP server). The
-// workspace is the one the MCP token was created for (`orgId`), if the user is
-// still in it; tokens from before workspaces fall back to the user's last-used
-// workspace. Never from request input.
+// Identity for callers that don't have a session cookie (the MCP server).
+// `orgId` is a workspace the caller chose (an MCP tool's `workspace` argument);
+// it's only used if the user is a member. Without it, the user's last-used
+// workspace.
 export async function getUserContext(userId: string, orgId?: string): Promise<UserContext | null> {
   const user = await kv.hgetall<{ id?: string; email?: string; orgId?: string }>(userKey(userId));
   if (!user?.email) return null;
@@ -44,8 +44,14 @@ export async function getUserContext(userId: string, orgId?: string): Promise<Us
     const member = await kv.sismember(orgMembersKey(orgId), userId);
     return member ? { userId, email: user.email, orgId } : null;
   }
-  if (!user.orgId) return null;
-  return { userId, email: user.email, orgId: user.orgId };
+  // Last-used workspace, re-checked: if they've since left it, use their
+  // personal workspace instead.
+  for (const candidate of [user.orgId, personalOrgId(userId)]) {
+    if (candidate && (await kv.sismember(orgMembersKey(candidate), userId))) {
+      return { userId, email: user.email, orgId: candidate };
+    }
+  }
+  return null;
 }
 
 // A member's role, or null if they aren't a member of the org. Rows written

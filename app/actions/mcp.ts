@@ -14,7 +14,7 @@ export async function createMcpToken(_prev: CreateTokenState, formData: FormData
   if (!session?.orgId) return { error: "Your session expired. Sign in again." };
 
   const name = String(formData.get("name") ?? "");
-  const result = await createToken(session.userId, name, session.orgId);
+  const result = await createToken(session.userId, name);
   if ("error" in result) return { error: result.error };
 
   revalidatePath("/settings");

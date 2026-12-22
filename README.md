@@ -56,7 +56,7 @@ The app ships an [MCP](https://modelcontextprotocol.io) server so Claude (Claude
 
 `whoami`, `get_stats`, `list_boards`, `create_board`, `update_board`, `list_tickets`, `get_ticket`, `list_activity`, `create_ticket`, `update_ticket`, `delete_ticket`, `highlight_ticket`, `add_ticket_message`, `add_ticket_payload`, `list_tags`, `create_tag`, `list_projects`, `create_project`, `list_members`, `get_eod`, `list_eod_entries`, `save_eod`.
 
-The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, EOD days older than yesterday are write-once). Everything is scoped to one workspace, never taken from tool input: a token works in the workspace you were in when you created it (shown next to it on `/settings`). Tokens made before workspaces existed follow your last-used workspace; recreate one to pin it.
+The tools live in `lib/mcp/tools.ts` and go through the same stores as the web routes, so the same validation and rules apply (for example, EOD days older than yesterday are write-once). A token acts as you in **every workspace you belong to**. Each tool takes an optional `workspace` (a name like `Personal`, or an id; `list_workspaces` lists them) and only works in workspaces you're a member of. Without it, tools use the workspace you last used. If you're removed from a workspace, your tokens stop reaching it straight away.
 
 ### Remote server (Claude Code)
 
@@ -87,7 +87,6 @@ Connectors added on claude.ai are also available in the desktop and mobile apps.
 KV_REST_API_URL=...
 KV_REST_API_TOKEN=...
 EOD_USER_ID=<your user id>
-EOD_ORG_ID=<optional workspace id; defaults to your last-used workspace>
 ```
 
 It runs `npx tsx --conditions=react-server --env-file=.env scripts/mcp-server.ts`. The `react-server` condition turns the `server-only` imports in `lib/` into no-ops outside Next.

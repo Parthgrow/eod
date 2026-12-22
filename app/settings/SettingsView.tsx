@@ -9,7 +9,7 @@ const btnCls =
   "rounded-full bg-black dark:bg-white text-white dark:text-black px-4 py-2 text-sm font-medium disabled:opacity-50";
 const cardCls = "rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4";
 
-type TokenRow = { id: string; name: string; hint: string; createdAt: number; workspace: string };
+type TokenRow = { id: string; name: string; hint: string; createdAt: number };
 
 function CopyBlock({ label, help, value }: { label: string; help: string; value: string }) {
   const [copied, setCopied] = useState(false);
@@ -53,8 +53,8 @@ export default function SettingsView({
     <div className="flex flex-col gap-6">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
         Let Claude (Claude Code, claude.ai, and the desktop and mobile apps) read and update your EODs, tickets and
-        projects. Generate a token, then add it to Claude. A token works in the workspace you&apos;re in when you
-        create it.
+        projects. Generate a token, then add it to Claude. One token works in all your workspaces; tell Claude which
+        one to use (it can list them).
       </p>
 
       <form
@@ -109,7 +109,7 @@ export default function SettingsView({
                 <div>
                   <p className="text-sm text-black dark:text-zinc-50">{t.name}</p>
                   <p className="text-xs text-zinc-500">
-                    <code>{t.hint}…</code> · {t.workspace} · created {new Date(t.createdAt).toISOString().slice(0, 10)}
+                    <code>{t.hint}…</code> · created {new Date(t.createdAt).toISOString().slice(0, 10)}
                   </p>
                 </div>
                 <form action={revokeMcpToken}>

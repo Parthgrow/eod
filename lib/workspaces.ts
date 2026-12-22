@@ -219,8 +219,11 @@ export async function removeMember(orgId: string, userId: string, actor: Actor):
     kv.srem(orgMembersKey(orgId), userId),
     kv.srem(userOrgsKey(userId), orgId),
   ]);
-  // If it was the workspace they had open, their next sign-in / request falls
-  // back to another one (see ensureDefaults and lib/dal.ts).
+  // If it was their last-used workspace, point that at their personal one so
+  // nothing that reads it (sign-in, MCP's default) lands here again. Open
+  // browser sessions are moved on their next request (lib/dal.ts).
+  const lastUsed = await kv.hget<string>(userKey(userId), "orgId");
+  if (lastUsed === orgId) await kv.hset(userKey(userId), { orgId: personalOrgId(userId) });
   await recordEvent(orgId, actor, { type: "member.removed", userId, left: userId === actor.userId });
   return true;
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   autoJoinDomainOf,
+  matchWorkspace,
   personalOrgId,
   safeNextPath,
   validateWorkspaceName,
@@ -76,5 +77,26 @@ describe("workspace permissions", () => {
     expect(roleCan("member", "workspace.manage")).toBe(false);
     expect(roleCan("admin", "workspace.manage")).toBe(true);
     expect(roleCan(null, "workspace.invite")).toBe(false);
+  });
+});
+
+describe("matchWorkspace (MCP `workspace` argument)", () => {
+  const mine = [
+    { id: "personal:u1", name: "Personal" },
+    { id: "ws_abc", name: "Radhe Labs" },
+    { id: "acme.com", name: "acme.com" },
+  ];
+  it("matches an id or a name, ignoring case and outer spaces", () => {
+    expect(matchWorkspace(mine, "ws_abc")).toEqual({ workspace: mine[1] });
+    expect(matchWorkspace(mine, "  radhe LABS ")).toEqual({ workspace: mine[1] });
+    expect(matchWorkspace(mine, "personal")).toEqual({ workspace: mine[0] });
+  });
+  it("refuses workspaces the user isn't in, listing theirs", () => {
+    const r = matchWorkspace(mine, "ws_someone_else");
+    expect("error" in r && r.error).toMatch(/not in a workspace.*Radhe Labs/);
+  });
+  it("asks for an id when two workspaces share a name", () => {
+    const r = matchWorkspace([...mine, { id: "ws_def", name: "radhe labs" }], "Radhe Labs");
+    expect("error" in r && r.error).toMatch(/More than one/);
   });
 });

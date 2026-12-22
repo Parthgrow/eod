@@ -7,8 +7,8 @@ import { handleMcpRequest, methodNotAllowed } from "@/lib/mcp/http";
 // token on /settings if it leaks.
 export async function POST(req: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const identity = await resolveToken(token);
-  if (!identity) {
+  const userId = await resolveToken(token);
+  if (!userId) {
     // No WWW-Authenticate header on purpose: with one, clients go looking for an
     // OAuth authorization server, which this endpoint doesn't have.
     return Response.json(
@@ -16,7 +16,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ token: 
       { status: 401 }
     );
   }
-  return handleMcpRequest(req, identity);
+  return handleMcpRequest(req, userId);
 }
 
 export async function GET() {

@@ -17,10 +17,9 @@ export type McpTokenInfo = {
   hint: string; // first 8 chars of the token, e.g. "eod_AbCd"
   hash: string; // sha256 hex
   createdAt: number;
-  orgId?: string; // the workspace the token acts in (absent on tokens from before workspaces)
 };
 
-type TokenRecord = { userId: string; tokenId: string; orgId?: string };
+type TokenRecord = { userId: string; tokenId: string };
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -33,8 +32,7 @@ export async function listTokens(userId: string): Promise<McpTokenInfo[]> {
 
 export async function createToken(
   userId: string,
-  name: string,
-  orgId: string
+  name: string
 ): Promise<{ token: string; info: McpTokenInfo } | { error: string }> {
   const cleanName = name.trim().slice(0, MAX_NAME_LENGTH);
   if (!cleanName) return { error: "Give the token a name." };
@@ -51,11 +49,10 @@ export async function createToken(
     hint: token.slice(0, 8),
     hash,
     createdAt: Date.now(),
-    orgId,
   };
 
   await Promise.all([
-    kv.set(mcpTokenKey(hash), { userId, tokenId: info.id, orgId } satisfies TokenRecord),
+    kv.set(mcpTokenKey(hash), { userId, tokenId: info.id } satisfies TokenRecord),
     kv.hset(userMcpTokensKey(userId), { [info.id]: info }),
   ]);
   return { token, info };
@@ -70,8 +67,8 @@ export async function revokeToken(userId: string, tokenId: string): Promise<bool
   return true;
 }
 
-// Raw token → who it acts for, or null if it's malformed, unknown, revoked, or its user is gone.
-export async function resolveToken(raw: string | null | undefined): Promise<{ userId: string; orgId?: string } | null> {
+// Raw token → userId, or null if it's malformed, unknown, revoked, or its user is gone.
+export async function resolveToken(raw: string | null | undefined): Promise<string | null> {
   if (!raw || !TOKEN_RE.test(raw)) return null;
 
   const record = await kv.get<TokenRecord>(mcpTokenKey(sha256(raw)));
@@ -81,17 +78,16 @@ export async function resolveToken(raw: string | null | undefined): Promise<{ us
     kv.hexists(userMcpTokensKey(record.userId), record.tokenId),
     kv.exists(userKey(record.userId)),
   ]);
-  if (!listed || !userExists) return null;
-  return record.orgId ? { userId: record.userId, orgId: record.orgId } : { userId: record.userId };
+  return listed && userExists ? record.userId : null;
 }
 
 // For /api/mcp: reads `Authorization: Bearer <token>`. Returns the userId, or a
 // 401 whose WWW-Authenticate header tells the client a bearer token is needed.
-export async function requireMcpIdentity(req: Request): Promise<{ userId: string; orgId?: string } | Response> {
+export async function requireMcpUserId(req: Request): Promise<string | Response> {
   const header = req.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  const identity = await resolveToken(match?.[1]?.trim());
-  if (identity) return identity;
+  const userId = await resolveToken(match?.[1]?.trim());
+  if (userId) return userId;
 
   return Response.json(
     { jsonrpc: "2.0", error: { code: -32001, message: "Missing or invalid MCP token." }, id: null },

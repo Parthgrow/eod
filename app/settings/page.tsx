@@ -3,19 +3,11 @@ import { headers } from "next/headers";
 import { verifySession } from "@/lib/dal";
 import { getOrg } from "@/lib/org-store";
 import { listTokens } from "@/lib/mcp/auth";
-import { listWorkspaces } from "@/lib/workspaces";
 import SettingsView from "@/app/settings/SettingsView";
 
 export default async function SettingsPage() {
   const session = await verifySession();
-  const [org, tokens, workspaces, h] = await Promise.all([
-    getOrg(session.orgId),
-    listTokens(session.userId),
-    listWorkspaces(session.userId),
-    headers(),
-  ]);
-  const workspaceName = (id?: string) =>
-    id ? (workspaces.find((w) => w.id === id)?.name ?? "a workspace you left") : "your last-used workspace";
+  const [org, tokens, h] = await Promise.all([getOrg(session.orgId), listTokens(session.userId), headers()]);
 
   const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
   const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
@@ -41,13 +33,7 @@ export default async function SettingsPage() {
         <SettingsView
           origin={origin}
           userId={session.userId}
-          tokens={tokens.map((t) => ({
-            id: t.id,
-            name: t.name,
-            hint: t.hint,
-            createdAt: t.createdAt,
-            workspace: workspaceName(t.orgId),
-          }))}
+          tokens={tokens.map((t) => ({ id: t.id, name: t.name, hint: t.hint, createdAt: t.createdAt }))}
         />
       </main>
     </div>

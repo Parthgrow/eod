@@ -23,7 +23,7 @@ _Last updated: 2026-12-22 (workspaces: create, invite links, switch; EOD/EOW per
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
 | `eod:user:by-email:{email}` | string | `userId` | Look up a user id by email (login) |
-| `eod:user:{userId}` | hash | `{ id, email, orgId, createdAt }` | The user record; `orgId` = their last-used workspace (where sign-in lands) |
+| `eod:user:{userId}` | hash | `{ id, email, orgId, createdAt }` | The user record; `orgId` = their last-used workspace (where sign-in lands, and MCP's default); reset to their personal one if they're removed from it |
 | `eod:account:{providerId}:{userId}` | hash | `{ passwordHash }` | Auth credentials per provider (`credentials` today) |
 
 ## MCP tokens
@@ -33,15 +33,14 @@ is `eod_` + 32 random bytes (base64url). **Only its SHA-256 is stored**; the raw
 token is shown to the user once. At most 10 per user. Revoking deletes both rows.
 Key builders: `mcpTokenKey`, `userMcpTokensKey`; logic in `lib/mcp/auth.ts`.
 
-A token is **bound to the workspace it was created in** (`orgId`). If its owner
-leaves that workspace the token stops working (with a message saying so).
-Tokens made before workspaces existed have no `orgId` and follow the owner's
-last-used workspace; recreate one to bind it.
+A token acts for its user in **every workspace they belong to**: each MCP
+tool takes an optional `workspace` argument (name or id), checked against the
+user's memberships on every call; without it, the last-used workspace.
 
 | Key | Type | Value | Purpose |
 |-----|------|-------|---------|
-| `eod:mcp:token:{sha256}` | json | `{ userId, tokenId, orgId? }` | Look up who a presented token belongs to, and which workspace it works in |
-| `eod:user:{userId}:mcp_tokens` | hash | `tokenId → { id, name, hint, hash, createdAt, orgId? }` | A user's tokens, for listing and revoking; `hint` = first 8 chars |
+| `eod:mcp:token:{sha256}` | json | `{ userId, tokenId }` | Look up who a presented token belongs to |
+| `eod:user:{userId}:mcp_tokens` | hash | `tokenId → { id, name, hint, hash, createdAt }` | A user's tokens, for listing and revoking; `hint` = first 8 chars |
 
 ## Organizations & membership
 
